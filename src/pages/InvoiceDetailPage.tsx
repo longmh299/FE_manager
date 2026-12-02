@@ -124,6 +124,7 @@ type Invoice = {
 
   paymentStatus?: PaymentStatus;
   paidAmount?: number;
+  prepaid?: boolean; // hoá đơn nhập "Đã thanh toán trả trước": coi như đã trả đủ, không tự sinh phiếu chi
   pendingPayAmount?: number; // đang chờ duyệt thu chi
   bookedPayAmount?: number; // đã vào sổ qua phiếu chưa huỷ
 
@@ -2192,6 +2193,7 @@ const InvoiceDetailPage: React.FC = () => {
 
         paymentStatus: (x.paymentStatus as PaymentStatus) ?? "UNPAID",
         paidAmount: x.paidAmount != null ? Number(x.paidAmount) : 0,
+        prepaid: x.type === "PURCHASE" && x.prepaid === true,
         pendingPayAmount: x.pendingPayAmount != null ? Number(x.pendingPayAmount) : 0,
         bookedPayAmount: x.bookedPayAmount != null ? Number(x.bookedPayAmount) : 0,
 
@@ -2532,6 +2534,14 @@ const InvoiceDetailPage: React.FC = () => {
     }
   }
 
+  /** ✅ Hoá đơn nhập "Đã thanh toán trả trước": đã trả đủ, không chọn tài khoản, không tự sinh phiếu chi */
+  function applyPrepaid() {
+    setInvoice((prev) => {
+      if (!prev) return prev;
+      return { ...prev, prepaid: true, paymentStatus: "PAID", paidAmount: calcCollectible(prev), paySplits: null };
+    });
+  }
+
   function applyPaymentStatus(status: PaymentStatus, manualPaid?: number) {
     setInvoice((prev) => {
       if (!prev) return prev;
@@ -2544,7 +2554,7 @@ const InvoiceDetailPage: React.FC = () => {
       else if (status === "PAID") paidAmount = totalBase;
       else if (status === "PARTIAL") paidAmount = Math.max(0, manualPaid ?? paidAmount);
 
-      return { ...prev, paymentStatus: status, paidAmount };
+      return { ...prev, prepaid: false, paymentStatus: status, paidAmount };
     });
   }
 
@@ -2552,11 +2562,12 @@ const InvoiceDetailPage: React.FC = () => {
     // ✅ có tick trừ cọc: phần thu thêm tối đa = phải thu − cọc sẽ trừ
     const totalBase = inv.status === "APPROVED" ? calcCollectible(inv) : Math.max(0, calcCollectible(inv) - plannedDeposit());
     let paidAmount = Number(inv.paidAmount ?? 0) || 0;
-    const paymentStatus = (inv.paymentStatus ?? "UNPAID") as PaymentStatus;
+    const prepaid = inv.type === "PURCHASE" && inv.prepaid === true;
+    const paymentStatus = (prepaid ? "PAID" : inv.paymentStatus ?? "UNPAID") as PaymentStatus;
 
     if (paymentStatus === "UNPAID") paidAmount = 0;
-    if (paymentStatus === "PAID") paidAmount = totalBase;
-    const splitOn = paymentStatus !== "UNPAID" && Array.isArray(inv.paySplits) && inv.paySplits.length >= 2;
+    if (paymentStatus === "PAID") paidAmount = prepaid ? calcCollectible(inv) : totalBase;
+    const splitOn = !prepaid && paymentStatus !== "UNPAID" && Array.isArray(inv.paySplits) && inv.paySplits.length >= 2;
     if (paymentStatus === "PARTIAL") {
       if (paidAmount > totalBase) paidAmount = totalBase;
       if (paidAmount < 0) paidAmount = 0;
@@ -2585,6 +2596,7 @@ const InvoiceDetailPage: React.FC = () => {
 
       paymentStatus,
       paidAmount,
+      ...(inv.type === "PURCHASE" ? { prepaid } : {}),
 
       receiveAccountId: splitOn ? inv.paySplits![0].accountId : safeId(inv.receiveAccountId),
       shipFee: Number(inv.shipFee || 0),
@@ -2684,7 +2696,9 @@ const InvoiceDetailPage: React.FC = () => {
 
     // ✅ đã thu / đã trả mà chưa chọn tài khoản -> BE sẽ chặn, báo sớm ở đây cho rõ
     // ✅ thanh toán nhiều tài khoản: mọi dòng phải có tài khoản (không trùng) và số tiền
-    if (!allowAdjustApprovedEdit && (invoice.paymentStatus ?? "UNPAID") !== "UNPAID" && (invoice.paySplits?.length ?? 0) >= 2) {
+    if (invoice.prepaid) {
+      // ✅ trả trước: không cần tài khoản, kế toán tự lập phiếu chi trong Quỹ
+    } else if (!allowAdjustApprovedEdit && (invoice.paymentStatus ?? "UNPAID") !== "UNPAID" && (invoice.paySplits?.length ?? 0) >= 2) {
       const lines = invoice.paySplits!;
       const paidAll = calcCollectible(invoice);
       const amounts = lines.map((l, i) =>
@@ -3059,9 +3073,10 @@ const InvoiceDetailPage: React.FC = () => {
       .map((x) => x.p);
   })();
 
-  const showPaidInput = (invoice.paymentStatus ?? "UNPAID") === "PARTIAL";
-  // ✅ đã thu / đã trả thì tiền phải vào 1 quỹ / tài khoản cụ thể
-  const needAccount = (invoice.paymentStatus ?? "UNPAID") !== "UNPAID";
+  const isPrepaid = invoice.type === "PURCHASE" && invoice.prepaid === true;
+  const showPaidInput = !isPrepaid && (invoice.paymentStatus ?? "UNPAID") === "PARTIAL";
+  // ✅ đã thu / đã trả thì tiền phải vào 1 quỹ / tài khoản cụ thể (trả trước thì không: kế toán lập phiếu chi tay)
+  const needAccount = !isPrepaid && (invoice.paymentStatus ?? "UNPAID") !== "UNPAID";
   // ✅ thanh toán nhiều tài khoản: 2–5 dòng, mỗi dòng 1 quỹ / tài khoản (tiền mặt, ngân hàng… tuỳ ý)
   const MAX_SPLITS = 5;
   const paySplit = needAccount && (invoice.paySplits?.length ?? 0) >= 2 ? invoice.paySplits! : null;
@@ -4468,24 +4483,31 @@ const InvoiceDetailPage: React.FC = () => {
                   <span className="inv-sum-label" style={styles.summaryLabel}>Trạng thái thanh toán</span>
                   <select
                     style={styles.select}
-                    value={invoice.paymentStatus || "UNPAID"}
+                    value={isPrepaid ? "PREPAID" : invoice.paymentStatus || "UNPAID"}
                     disabled={locked}
                     onChange={(e) => {
                       markDirty();
-                      applyPaymentStatus(e.target.value as PaymentStatus);
+                      if (e.target.value === "PREPAID") applyPrepaid();
+                      else applyPaymentStatus(e.target.value as PaymentStatus);
                     }}
                   >
                     <option value="UNPAID">Chưa thanh toán</option>
                     <option value="PARTIAL">Thanh toán một phần</option>
                     <option value="PAID">Đã thanh toán đủ</option>
+                    {isPurchase && <option value="PREPAID">Đã thanh toán trả trước</option>}
                   </select>
                 </div>
+                {isPrepaid && (
+                  <div style={{ fontSize: 12.5, color: "#1e40af", marginTop: 4 }}>
+                    Đã trả trước: hoá đơn coi như đã trả đủ, <b>không tự sinh phiếu chi</b>. Kế toán lập phiếu chi trong Quỹ.
+                  </div>
+                )}
                 {Number(invoice.pendingPayAmount || 0) > 0 && (
                   <div style={{ fontSize: 12.5, color: "#92400e", marginTop: 4 }}>
                     Đã ghi nhận {formatMoney(Number(invoice.pendingPayAmount))} đ, đang chờ duyệt thu chi. Duyệt rồi trạng thái mới đổi.
                   </div>
                 )}
-                {status !== "APPROVED" && Number(invoice.paidAmount || 0) > 0 && (
+                {status !== "APPROVED" && !isPrepaid && Number(invoice.paidAmount || 0) > 0 && (
                   <div style={{ fontSize: 12.5, color: "#92400e", marginTop: 4 }}>
                     Số này chưa vào sổ. Hoá đơn được duyệt thì phiếu mới sang “Chờ duyệt thu chi”. Duyệt phiếu rồi mới vào sổ và trừ công nợ.
                   </div>
@@ -4606,7 +4628,7 @@ const InvoiceDetailPage: React.FC = () => {
                       Duyệt hoá đơn sẽ tạo {paySplit.length} phiếu chờ duyệt (mỗi tài khoản 1 phiếu), kế toán hoặc quản trị duyệt từng phiếu.
                     </div>
                   </div>
-                ) : (
+                ) : isPrepaid ? null : (
                 <div className="inv-sum-row" style={styles.summaryRow}>
                   <span className="inv-sum-label" style={styles.summaryLabel}>
                     {isPurchase ? "Tài khoản chi tiền" : "Tài khoản nhận tiền"}
@@ -4671,7 +4693,7 @@ const InvoiceDetailPage: React.FC = () => {
             </div>
 
             {/* ✅ tiền đặt cọc của khách / NCC: trừ vào hoá đơn */}
-            {!!invoice.partnerId && (
+            {!!invoice.partnerId && !isPrepaid && (
               <DepositApplyBox
                 invoiceId={String(invoice.id || "")}
                 invoiceType={String(invoice.type || "")}

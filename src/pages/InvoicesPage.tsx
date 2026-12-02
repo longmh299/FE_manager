@@ -49,6 +49,7 @@ type InvoiceListItem = {
   returnMeta?: ReturnMetaLite;
 
   paymentStatus?: PaymentStatus;
+  prepaid?: boolean; // ✅ hoá đơn nhập "Đã thanh toán trả trước"
   paidAmount?: number; // ✅ NORMAL collected net (đã sync từ allocations NORMAL)
 
   hasWarrantyHold?: boolean;
@@ -319,6 +320,7 @@ function mapInvoiceRow(x: any): InvoiceListItem {
           warrantyHoldAmount: x.warrantyHoldAmount != null ? toNum(x.warrantyHoldAmount) : 0,
 
           paymentStatus: normalizePaymentStatus(x.paymentStatus),
+          prepaid: x.type === "PURCHASE" && x.prepaid === true,
           status: (x.status as InvoiceStatus) ?? "DRAFT",
           rejectInfo: x.rejectInfo ?? null,
           createdById: x.createdById ? String(x.createdById) : null,
@@ -1272,6 +1274,18 @@ const InvoicesPage: React.FC = () => {
       return (
         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap bg-gray-100 text-gray-700 border-gray-200">
           Đã trả hàng (Toàn bộ)
+        </span>
+      );
+    }
+
+    // ✅ hoá đơn nhập trả trước: đã trả đủ, phiếu chi kế toán lập tay trong Quỹ
+    if (inv.prepaid) {
+      return (
+        <span
+          className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap bg-blue-100 text-blue-700 border-blue-200"
+          title="Đã thanh toán trả trước. Không tự sinh phiếu chi, kế toán lập phiếu chi trong Quỹ."
+        >
+          Đã trả trước
         </span>
       );
     }
