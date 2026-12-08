@@ -120,7 +120,7 @@ const ReportDialog: React.FC<{
   const submit = async () => {
     setErr(null);
     if (!(f.amount > 0)) return setErr("Nhập số tiền khách đã trả.");
-    if (over) return setErr(`Tối đa ${money(max)}đ cho hoá đơn này.`);
+    // ✅ khách trả dư: vẫn báo đúng số khách trả, phần dư thành tiền của khách khi duyệt
     if (f.method === "BANK" && !f.accountId) return setErr("Chọn tài khoản khách đã chuyển vào.");
     try {
       let proof: { proofKey: string; proofName: string; proofMime: string } | null = null;
@@ -223,7 +223,12 @@ const ReportDialog: React.FC<{
             Trả đủ
           </button>
         </div>
-        {over && <p className="mt-1 text-xs text-rose-600">Vượt số còn có thể báo ({money(max)}đ).</p>}
+        {over && (
+          <p className="mt-1 text-xs text-indigo-700">
+            Khách trả dư <b className="tabular-nums">{money(f.amount - max)}đ</b> so với số nợ ({money(max)}đ). Cứ báo đúng số khách trả: khi duyệt, phần dư
+            được giữ làm tiền của khách (trừ vào hoá đơn sau hoặc trả lại khách).
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)]">
