@@ -134,6 +134,9 @@ const InvoicePayDialog: React.FC<Props> = (p) => {
     : { text: "text-teal-700", bg: "bg-teal-50", ring: "ring-teal-600", btn: "bg-teal-600 hover:bg-teal-700", border: "border-teal-600" };
 
   const over = p.amount > p.remaining + 0.0001;
+  // ✅ khách trả dư (chỉ thu tiền hoá đơn bán, 1 tài khoản): cho thu, phần dư thành tiền của khách
+  const overpay = over && !p.isPurchase && !split && p.remaining > 0.0001;
+  const extra = Math.max(0, p.amount - p.remaining);
   const zero = !(p.amount > 0);
   const left = Math.max(0, p.remaining - p.amount);
   const parseMoney = (t: string) => Number(t.replace(/[^\d]/g, "")) || 0;
@@ -148,7 +151,7 @@ const InvoicePayDialog: React.FC<Props> = (p) => {
     headSum < p.amount;
   const canSplit = p.accounts.length >= 2;
   const noAccount = split ? false : !p.accountId;
-  const canSubmit = !p.submitting && !over && !zero && (split ? splitOk : !noAccount) && p.accounts.length > 0;
+  const canSubmit = !p.submitting && (!over || overpay) && !zero && (split ? splitOk : !noAccount) && p.accounts.length > 0;
 
   const summary: Array<{ label: string; value: number; minus?: boolean }> = [
     { label: "Tổng tiền hoá đơn", value: p.total },
@@ -236,7 +239,7 @@ const InvoicePayDialog: React.FC<Props> = (p) => {
             </div>
             <div
               className={`flex items-center rounded-xl border bg-white px-3 focus-within:ring-2 ${
-                over ? "border-rose-400 focus-within:ring-rose-200" : "border-slate-300 focus-within:border-slate-400 focus-within:ring-slate-200"
+                over && !overpay ? "border-rose-400 focus-within:ring-rose-200" : "border-slate-300 focus-within:border-slate-400 focus-within:ring-slate-200"
               }`}
             >
               <input
@@ -254,8 +257,16 @@ const InvoicePayDialog: React.FC<Props> = (p) => {
               <span className="pl-2 text-slate-400">đ</span>
             </div>
             <div className="mt-1.5 min-h-[20px] text-sm">
-              {over ? (
-                <span className="text-rose-700">Nhiều hơn số còn phải {verb.toLowerCase()} ({money(p.remaining)} đ).</span>
+              {overpay ? (
+                <span className="text-indigo-700">
+                  ✓ Thu đủ hoá đơn. Khách trả dư <b className="tabular-nums">{money(extra)} đ</b> → giữ làm tiền của khách (trừ vào hoá đơn sau,
+                  hoặc lập phiếu chi trả lại ở trang Đặt cọc).
+                </span>
+              ) : over ? (
+                <span className="text-rose-700">
+                  Nhiều hơn số còn phải {verb.toLowerCase()} ({money(p.remaining)} đ).
+                  {!p.isPurchase && split ? " Khách trả dư thì bỏ chọn nhiều tài khoản." : ""}
+                </span>
               ) : zero ? (
                 <span className="text-slate-500">Nhập số tiền {p.isPurchase ? "trả" : "khách đưa"}.</span>
               ) : left > 0.0001 ? (

@@ -122,7 +122,14 @@ const PaymentRequestsPanel: React.FC<{ onChanged?: () => void }> = ({ onChanged 
       toast.push({
         type: "success",
         title: "Đã duyệt",
-        message: `Đã lập phiếu ${res.data?.payment?.code || ""} — ${money(approve.r.amount)}đ, đã vào sổ thu chi.`,
+        message: (() => {
+          const ov = res.data?.overpay as { amount: number; code?: string; error?: string } | null | undefined;
+          if (!ov) return `Đã lập phiếu ${res.data?.payment?.code || ""} — ${money(approve.r.amount)}đ, đã vào sổ thu chi.`;
+          const inInv = money(approve.r.amount - ov.amount);
+          return ov.error
+            ? `Đã lập phiếu ${res.data?.payment?.code || ""} — ${inInv}đ vào hoá đơn. Phần dư ${money(ov.amount)}đ CHƯA ghi được (${ov.error}) — lập phiếu đặt cọc tay cho khách.`
+            : `Đã lập phiếu ${res.data?.payment?.code || ""} — ${inInv}đ vào hoá đơn, dư ${money(ov.amount)}đ thành tiền của khách (phiếu ${ov.code || ""}).`;
+        })(),
       });
       setApprove(null);
       load();
@@ -215,7 +222,11 @@ const PaymentRequestsPanel: React.FC<{ onChanged?: () => void }> = ({ onChanged 
       ) : (
         <ul className="space-y-2">
           {shown.map((r) => {
-            const shortBy = r.debt && r.source !== "SHIP_COST" && r.amount > r.debt.remaining + 0.5;
+            // ✅ khách trả dư: phiếu thu nợ lớn hơn số còn nợ -> duyệt thì phần dư thành tiền của khách (phiếu cọc)
+            const overBy =
+              !!r.debt && r.source !== "SHIP_COST" && r.type === "RECEIPT" && r.kind !== "WARRANTY_HOLD" && !r.isDeposit &&
+              r.debt.remaining > 0.5 && r.amount > r.debt.remaining + 0.5;
+            const shortBy = r.debt && r.source !== "SHIP_COST" && r.amount > r.debt.remaining + 0.5 && !overBy;
             return (
               <li key={r.id} className={`rounded-xl border bg-white p-3 sm:p-4 ${shortBy ? "border-rose-200" : "border-slate-200"}`}>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
@@ -259,8 +270,12 @@ const PaymentRequestsPanel: React.FC<{ onChanged?: () => void }> = ({ onChanged 
                     </div>
                     {r.note && <div className="mt-1.5 text-sm text-slate-700">“{r.note}”</div>}
                     {r.debt && r.source !== "SHIP_COST" && (
-                      <div className={`mt-2 text-xs ${shortBy ? "font-medium text-rose-700" : "text-slate-500"}`}>
-                        {shortBy
+                      <div className={`mt-2 text-xs ${shortBy ? "font-medium text-rose-700" : overBy ? "font-medium text-indigo-700" : "text-slate-500"}`}>
+                        {overBy
+                          ? `Khách trả dư: hoá đơn còn nợ ${money(r.debt.remaining)}đ, phiếu ${money(r.amount)}đ. Duyệt thì thu đủ hoá đơn, dư ${money(
+                              r.amount - r.debt.remaining
+                            )}đ thành tiền của khách (trừ vào HĐ sau hoặc trả lại).`
+                          : shortBy
                           ? `⚠ Hoá đơn giờ chỉ còn nợ ${money(r.debt.remaining)}đ — ít hơn số báo. Nên từ chối.`
                           : `Hoá đơn còn nợ ${money(r.debt.remaining)}đ${r.debt.otherPending > 0 ? `, có thêm ${money(r.debt.otherPending)}đ phiếu thu nợ khác đang chờ` : ""}.`}
                       </div>

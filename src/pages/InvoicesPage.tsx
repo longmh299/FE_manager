@@ -1173,7 +1173,10 @@ const InvoicesPage: React.FC = () => {
       return;
     }
     const canPayNow = remainingNormal - clamp0(payTarget.pendingPayAmount);
-    if (amount > canPayNow) {
+    // ✅ khách trả dư (hoá đơn bán, 1 tài khoản): phần vào hoá đơn = số còn thu, phần dư thành tiền của khách
+    const overpay = payTarget.type !== "PURCHASE" && !splitLines && canPayNow > 0.5 && amount > canPayNow + 0.5;
+    const toInvoice = overpay ? canPayNow : amount;
+    if (amount > canPayNow && !overpay) {
       toast.push({
         type: "warning",
         title: "Không hợp lệ",
@@ -1221,7 +1224,8 @@ const InvoicesPage: React.FC = () => {
         accountId: payAccountId,
         // diễn giải: luôn kèm số HĐ để tra ngược từ sổ thu chi
         note: payNote.trim() ? `HĐ ${payTarget.code}: ${payNote.trim()}` : `Thanh toán HĐ ${payTarget.code}`,
-        allocations: [{ invoiceId: String(payTarget.id), amount, kind: "NORMAL" }],
+        allocations: [{ invoiceId: String(payTarget.id), amount: toInvoice, kind: "NORMAL" }],
+        ...(overpay ? { overpay: true } : {}),
       });
 
       const direct = payRes?.data?.direct;
@@ -1238,14 +1242,20 @@ const InvoicesPage: React.FC = () => {
           title: "Đã thu tiền",
           message: splitLines
             ? `Đã vào sổ ${splitLines.length} phiếu thu: ${splitText(splitLines)}.`
-            : `Đã vào sổ phiếu thu ${formatMoney(amount)} đ và trừ công nợ.`,
+            : direct.overpay
+              ? direct.overpay.error
+                ? `Đã thu ${formatMoney(amount - direct.overpay.amount)} đ vào hoá đơn. Phần dư ${formatMoney(direct.overpay.amount)} đ CHƯA ghi được (${direct.overpay.error}) — lập phiếu đặt cọc tay cho khách.`
+                : `Đã thu ${formatMoney(amount - direct.overpay.amount)} đ vào hoá đơn, dư ${formatMoney(direct.overpay.amount)} đ ghi thành tiền của khách (phiếu ${direct.overpay.code || ""}).`
+              : `Đã vào sổ phiếu thu ${formatMoney(amount)} đ và trừ công nợ.`,
         });
       } else toast.push({
         type: "success",
         title: "Đã gửi chờ duyệt",
         message: splitLines
           ? `${splitLines.length} phiếu chờ duyệt: ${splitText(splitLines)}.`
-          : `Phiếu ${formatMoney(amount)} đ đang chờ duyệt. Duyệt rồi mới vào sổ thu chi và trừ công nợ.`,
+          : `Phiếu ${formatMoney(amount)} đ đang chờ duyệt. Duyệt rồi mới vào sổ thu chi và trừ công nợ.${
+              overpay ? ` Khi duyệt, phần dư ${formatMoney(amount - toInvoice)} đ thành tiền của khách.` : ""
+            }`,
       });
 
       setPayOpen(false);
