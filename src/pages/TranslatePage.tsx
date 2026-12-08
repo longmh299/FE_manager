@@ -11,6 +11,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api/client";
 import DocChat from "../components/translate/DocChat";
 import QuotePanel, { type QuoteDraft } from "../components/translate/QuotePanel";
+import ManualPanel, { type ManualDraft } from "../components/translate/ManualPanel";
 import {
   type Block,
   type DocPage,
@@ -125,7 +126,7 @@ const TranslatePage: React.FC = () => {
   const [sheets, setSheets] = useState<SheetData[]>([]);
   const [running, setRunning] = useState(false);
   const [started, setStarted] = useState(false);
-  const [tab, setTab] = useState<"doc" | "chat" | "quote">("doc");
+  const [tab, setTab] = useState<"doc" | "chat" | "quote" | "manual">("doc");
   // "Dịch chuyên sâu": dùng model mạnh hơn (Sonnet) cho tài liệu quan trọng / bản scan khó đọc
   const [deep, setDeep] = useState(false);
   const [quality, setQuality] = useState<"fast" | "deep">("fast");
@@ -140,13 +141,14 @@ const TranslatePage: React.FC = () => {
   const [docId, setDocId] = useState<string | null>(null);
   const [docTitle, setDocTitle] = useState("");
   const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
+  const [manualDraft, setManualDraft] = useState<ManualDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("");
   const [sources, setSources] = useState<{ uploaded: number; total: number; busy?: boolean } | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [sessionKey, setSessionKey] = useState(0); // đổi tài liệu -> Hỏi AI / Báo giá làm lại từ đầu
   const sessionRef = useRef(0);
   const creatingRef = useRef(false);
-  const lastSaved = useRef<{ content: string; usage: string; draft: string }>({ content: "", usage: "", draft: "" });
+  const lastSaved = useRef<{ content: string; usage: string; draft: string; manual: string }>({ content: "", usage: "", draft: "", manual: "" });
 
   // Cộng dồn chi phí AI của tài liệu này (dịch + vá + hỏi AI)
   function addUsage(u?: UsageSummary) {
@@ -411,9 +413,10 @@ const TranslatePage: React.FC = () => {
     sessionRef.current += 1;
     setSessionKey(sessionRef.current);
     creatingRef.current = false;
-    lastSaved.current = { content: "", usage: "", draft: "" };
+    lastSaved.current = { content: "", usage: "", draft: "", manual: "" };
     setDocId(null);
     setQuoteDraft(null);
+    setManualDraft(null);
     setSaveState("");
     setSources(null);
   }
@@ -533,6 +536,7 @@ const TranslatePage: React.FC = () => {
   const contentStr = useMemo(() => (isXlsx ? JSON.stringify({ sheets }) : JSON.stringify({ pages: donePages })), [isXlsx, sheets, donePages]);
   const usageStr = useMemo(() => JSON.stringify(usageSummary), [usageSummary]);
   const draftStr = useMemo(() => JSON.stringify(quoteDraft), [quoteDraft]);
+  const manualStr = useMemo(() => JSON.stringify(manualDraft), [manualDraft]);
 
   // Dịch xong (kể cả còn vài phần lỗi) -> tạo bản lưu + tải file gốc lên R2
   async function createHistory() {
@@ -540,7 +544,7 @@ const TranslatePage: React.FC = () => {
     creatingRef.current = true;
     const sess = sessionRef.current;
     const files = picked.files;
-    const snap = { content: contentStr, usage: usageStr, draft: draftStr };
+    const snap = { content: contentStr, usage: usageStr, draft: draftStr, manual: manualStr };
     setSaveState("saving");
     try {
       const r = await api.post(
@@ -558,7 +562,7 @@ const TranslatePage: React.FC = () => {
       );
       if (sess !== sessionRef.current) return;
       const id: string = r.data.id;
-      lastSaved.current = { ...snap, draft: "null" };
+      lastSaved.current = { ...snap, draft: "null", manual: "null" };
       setDocId(id);
       setSaveState("saved");
       // file gốc: tải lên chạy nền, lỗi file nào thì bỏ qua file đó
@@ -598,10 +602,11 @@ const TranslatePage: React.FC = () => {
     if (contentStr !== last.content) Object.assign(body, JSON.parse(contentStr));
     if (usageStr !== last.usage) body.usage = usageSummary;
     if (draftStr !== last.draft) body.quoteDraft = quoteDraft;
+    if (manualStr !== last.manual) body.manualDraft = manualDraft;
     if (!Object.keys(body).length) return;
     const id = docId;
     const sess = sessionRef.current;
-    const snap = { content: contentStr, usage: usageStr, draft: draftStr };
+    const snap = { content: contentStr, usage: usageStr, draft: draftStr, manual: manualStr };
     const t = setTimeout(async () => {
       try {
         await api.patch(`/translate/history/${id}`, body, LONG);
@@ -614,7 +619,7 @@ const TranslatePage: React.FC = () => {
     }, 1500);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docId, running, contentStr, usageStr, draftStr]);
+  }, [docId, running, contentStr, usageStr, draftStr, manualStr]);
 
   // Mở lại tài liệu đã lưu
   async function openHistory(id: string) {
@@ -636,12 +641,14 @@ const TranslatePage: React.FC = () => {
       setSheets(sh);
       setUsage(usageRec);
       setQuoteDraft(d.quoteDraft || null);
+      setManualDraft(d.manualDraft || null);
       const srcs: { uploaded: boolean }[] = d.sources || [];
       setSources(srcs.length ? { uploaded: srcs.filter((s) => s.uploaded).length, total: srcs.length } : null);
       lastSaved.current = {
         content: d.kind === "xlsx" ? JSON.stringify({ sheets: sh }) : JSON.stringify({ pages }),
         usage: JSON.stringify({ cost: models.reduce((s, m) => s + m.cost, 0), models }),
         draft: JSON.stringify(d.quoteDraft || null),
+        manual: JSON.stringify(d.manualDraft || null),
       };
       creatingRef.current = true;
       setDocId(d.id);
@@ -867,7 +874,7 @@ const TranslatePage: React.FC = () => {
                     <button
                       className="underline"
                       onClick={() => {
-                        if (docId) lastSaved.current = { content: "", usage: "", draft: "" }; // lưu lại toàn bộ
+                        if (docId) lastSaved.current = { content: "", usage: "", draft: "", manual: "" }; // lưu lại toàn bộ
                         setSaveState("");
                       }}
                     >
@@ -899,12 +906,13 @@ const TranslatePage: React.FC = () => {
 
           {/* tab Bản dịch / Hỏi AI — dính trên cùng khi cuộn */}
           <div className="sticky top-0 z-20 -mx-3 mb-3 border-b bg-white px-3 pt-1 md:mx-0">
-            <div className="grid grid-cols-3">
+            <div className="grid grid-cols-4">
               {(
                 [
                   ["doc", "Bản dịch"],
                   ["chat", "💬 Hỏi AI"],
                   ["quote", "🧾 Báo giá"],
+                  ["manual", "📘 HD vận hành"],
                 ] as const
               ).map(([k, label]) => (
                 <button
@@ -1039,6 +1047,26 @@ const TranslatePage: React.FC = () => {
                 onUsage={addUsage}
                 initial={quoteDraft}
                 onChange={setQuoteDraft}
+              />
+            </div>
+          )}
+
+          {/* ---------- tab Hướng dẫn vận hành ---------- */}
+          {hasResult && (
+            <div className={tab === "manual" ? "" : "hidden"}>
+              {running && (
+                <div className="mb-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                  Tài liệu đang dịch dở — nên chờ dịch xong rồi mới soạn hướng dẫn để AI đọc đủ nội dung.
+                </div>
+              )}
+              <ManualPanel
+                key={sessionKey}
+                docText={chatText}
+                context={context.trim() || undefined}
+                quality={quality}
+                onUsage={addUsage}
+                initial={manualDraft}
+                onChange={setManualDraft}
               />
             </div>
           )}
