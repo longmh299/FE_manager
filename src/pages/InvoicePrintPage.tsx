@@ -362,6 +362,7 @@ type ApiInvoice = {
   shipFee?: any;
   shipTax?: any;
   laborFee?: any;
+  otherTax?: number | string | null;
   lines: ApiInvoiceLine[];
 };
 
@@ -676,6 +677,7 @@ const InvoicePrintPage: React.FC = () => {
   const shipFee = toNum(invoice.shipFee);
   const shipTax = toNum(invoice.shipTax);
   const laborFee = toNum(invoice.laborFee);
+  const otherTax = toNum(invoice.otherTax);
 
   // ✅ có dòng "Không VAT": thuế chỉ tính trên phần còn lại, % lấy theo thuế suất lưu trên hoá đơn
   const hasTax = tax + shipTax > 0.0001;
@@ -891,6 +893,17 @@ const InvoicePrintPage: React.FC = () => {
                 </td>
                 <td colSpan={1} style={moneyRowValueStyle}>
                   {formatMoney(shipFee)} đ
+                </td>
+              </tr>
+            )}
+
+            {otherTax > 0 && (
+              <tr>
+                <td colSpan={6} style={moneyRowLabelStyle}>
+                  Thuế khác
+                </td>
+                <td colSpan={1} style={moneyRowValueStyle}>
+                  {formatMoney(otherTax)} đ
                 </td>
               </tr>
             )}

@@ -133,6 +133,7 @@ type Invoice = {
   shipFee?: number; // phí ship thu khách, có VAT
   shipTax?: number;
   laborFee?: number; // phụ cấp kỹ thuật: cộng vào tổng hoá đơn, không VAT, không tính doanh thu
+  otherTax?: number; // thuế khác (số tiền): cộng vào tổng khách trả, không VAT, không tính doanh thu / doanh số / hoa hồng
   note?: string;
 
   status?: InvoiceStatus;
@@ -1411,7 +1412,7 @@ function calcTotal(lines: InvoiceLine[]) {
 function calcTaxableSubtotal(lines: InvoiceLine[]) {
   return lines.reduce((s, l) => s + (l.noVat ? 0 : l.qty * l.price), 0);
 }
-function recalcTotals(lines: InvoiceLine[], taxPercent?: number, shipFee = 0, laborFee = 0) {
+function recalcTotals(lines: InvoiceLine[], taxPercent?: number, shipFee = 0, laborFee = 0, otherTax = 0) {
   const subtotal = calcTotal(lines);
   let tax = 0;
   let shipTax = 0;
@@ -1419,7 +1420,7 @@ function recalcTotals(lines: InvoiceLine[], taxPercent?: number, shipFee = 0, la
     tax = Math.round((calcTaxableSubtotal(lines) * taxPercent) / 100);
     shipTax = Math.round((shipFee * taxPercent) / 100);
   }
-  const totalAmount = subtotal + tax + shipFee + shipTax + laborFee;
+  const totalAmount = subtotal + tax + shipFee + shipTax + laborFee + otherTax;
   return { subtotal, tax, shipTax, totalAmount };
 }
 function createEmptyInvoice(): Invoice {
@@ -1536,7 +1537,7 @@ const InvoiceDetailPage: React.FC = () => {
   const [staffs, setStaffs] = useState<StaffUser[]>([]);
   const [savedTechId, setSavedTechId] = useState<string | null>(null); // kỹ thuật viên đang lưu trên server
   const [techSaving, setTechSaving] = useState(false);
-  const [savedFees, setSavedFees] = useState({ shipFee: 0, laborFee: 0 }); // phí đang lưu trên server
+  const [savedFees, setSavedFees] = useState({ shipFee: 0, laborFee: 0, otherTax: 0 }); // phí đang lưu trên server
   const [feeReason, setFeeReason] = useState("");
   const [dupInfo, setDupInfo] = useState<DupInfo | null>(null);
   const [costAskItems, setCostAskItems] = useState<BackorderCostItem[] | null>(null);
@@ -1840,7 +1841,13 @@ const InvoiceDetailPage: React.FC = () => {
   function recomputeInvoiceCore(prev: Invoice, nextPartial?: Partial<Invoice>) {
     const next: Invoice = { ...prev, ...(nextPartial || {}) };
 
-    const { subtotal, tax, shipTax, totalAmount } = recalcTotals(next.lines, next.taxPercent, Number(next.shipFee || 0), Number(next.laborFee || 0));
+    const { subtotal, tax, shipTax, totalAmount } = recalcTotals(
+      next.lines,
+      next.taxPercent,
+      Number(next.shipFee || 0),
+      Number(next.laborFee || 0),
+      next.type === "SALES" ? Number(next.otherTax || 0) : 0
+    );
     next.subtotal = subtotal;
     next.tax = tax;
     next.shipTax = shipTax;
@@ -2127,7 +2134,7 @@ const InvoiceDetailPage: React.FC = () => {
       const x = unwrap<any>(res);
 
       setSavedTechId(x.techUserId ?? null);
-      setSavedFees({ shipFee: Number(x.shipFee || 0), laborFee: Number(x.laborFee || 0) });
+      setSavedFees({ shipFee: Number(x.shipFee || 0), laborFee: Number(x.laborFee || 0), otherTax: Number(x.otherTax || 0) });
       const lines: InvoiceLine[] =
         x.lines?.map((l: any) => ({
           id: l.id,
@@ -2201,6 +2208,7 @@ const InvoiceDetailPage: React.FC = () => {
         shipFee: Number(x.shipFee || 0),
         shipTax: Number(x.shipTax || 0),
         laborFee: Number(x.laborFee || 0),
+        otherTax: Number(x.otherTax || 0),
         paySplits: Array.isArray(x.paySplits) && x.paySplits.length >= 2 ? x.paySplits.map((s: any) => ({ accountId: String(s.accountId), amount: Number(s.amount) || 0 })) : null,
         note: x.note ?? "",
 
@@ -2601,6 +2609,7 @@ const InvoiceDetailPage: React.FC = () => {
       receiveAccountId: splitOn ? inv.paySplits![0].accountId : safeId(inv.receiveAccountId),
       shipFee: Number(inv.shipFee || 0),
       laborFee: Number(inv.laborFee || 0),
+      otherTax: inv.type === "SALES" ? Number(inv.otherTax || 0) : 0,
       ...(inv.status === "APPROVED"
         ? {}
         : {
@@ -2822,6 +2831,7 @@ const InvoiceDetailPage: React.FC = () => {
       await api.put(`/invoices/${invoice.id}/fees`, {
         shipFee: Number(invoice.shipFee || 0),
         laborFee: Number(invoice.laborFee || 0),
+        otherTax: Number(invoice.otherTax || 0),
         reason: feeReason.trim(),
       });
       setFeeReason("");
@@ -3051,7 +3061,10 @@ const InvoiceDetailPage: React.FC = () => {
     status === "APPROVED" &&
     !canEditApprovedAdjust &&
     ["admin", "accountant"].includes(String(me.role || "").trim().toLowerCase());
-  const feesChanged = Number(invoice.shipFee || 0) !== savedFees.shipFee || Number(invoice.laborFee || 0) !== savedFees.laborFee;
+  const feesChanged =
+    Number(invoice.shipFee || 0) !== savedFees.shipFee ||
+    Number(invoice.laborFee || 0) !== savedFees.laborFee ||
+    Number(invoice.otherTax || 0) !== savedFees.otherTax;
 
   const locked = !canEdit;
 
@@ -3172,12 +3185,17 @@ const InvoiceDetailPage: React.FC = () => {
             boxShadow: "none",
           }}
           type="number"
+          inputMode="decimal"
           min={0}
+          max={100}
+          step="any"
+          aria-label="Thuế suất VAT (%)"
+          title="Chọn nhanh 8% / 10% bên dưới, hoặc gõ số khác (0 = không VAT)"
           value={invoice.taxPercent ?? 0}
           disabled={locked}
           onChange={(e) => {
             markDirty();
-            const num = Number(e.target.value || 0);
+            const num = Math.min(100, Math.max(0, Number(e.target.value || 0)));
             setInvoice((prev) => {
               if (!prev) return prev;
               const pct = isNaN(num) ? 0 : num;
@@ -3201,8 +3219,8 @@ const InvoiceDetailPage: React.FC = () => {
       </div>
       {/* ✅ chọn nhanh mức thuế hay dùng */}
       {!locked && (
-        <div style={{ display: "flex", gap: 4, width: 150 }}>
-          {[0, 5, 8, 10].map((pct) => {
+        <div style={{ display: "flex", gap: 4, width: 110 }}>
+          {[8, 10].map((pct) => {
             const on = Number(invoice.taxPercent ?? 0) === pct;
             return (
               <button
@@ -4367,7 +4385,7 @@ const InvoiceDetailPage: React.FC = () => {
                             style={styles.secondarySmallBtn}
                             onClick={() => {
                               setFeeReason("");
-                              setInvoice((prev) => (prev ? recomputeInvoiceCore(prev, { shipFee: savedFees.shipFee, laborFee: savedFees.laborFee }) : prev));
+                              setInvoice((prev) => (prev ? recomputeInvoiceCore(prev, { shipFee: savedFees.shipFee, laborFee: savedFees.laborFee, otherTax: savedFees.otherTax }) : prev));
                             }}
                           >
                             Huỷ
@@ -4385,11 +4403,35 @@ const InvoiceDetailPage: React.FC = () => {
                       </div>
                     )}
 
+                    {invoice.type === "SALES" && (
+                      <div className="inv-sum-row" style={styles.summaryRow}>
+                        <span
+                          className="inv-sum-label"
+                          style={styles.summaryLabel}
+                          title="Số tiền thuế khác khách trả thêm (vd bù thuế chênh hoá đơn) — cộng vào tổng, không VAT, không tính doanh thu, doanh số, hoa hồng"
+                        >
+                          Thuế khác
+                        </span>
+                        <div style={{ flex: 1, minWidth: 140 }}>
+                          <PaidAmountInput
+                            value={Number(invoice.otherTax || 0)}
+                            disabled={locked && !canChangeTech}
+                            onChange={(raw) => {
+                              if (!canChangeTech) markDirty();
+                              setInvoice((prev) => (prev ? recomputeInvoiceCore(prev, { otherTax: Math.max(0, raw) }) : prev));
+                            }}
+                            styleInput={{ textAlign: "right" }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     {vatRow}
 
-                    {invoice.type === "SALES" && (Number(invoice.shipFee || 0) > 0 || Number(invoice.laborFee || 0) > 0) && (
+                    {invoice.type === "SALES" &&
+                      (Number(invoice.shipFee || 0) > 0 || Number(invoice.laborFee || 0) > 0 || Number(invoice.otherTax || 0) > 0) && (
                       <div style={{ fontSize: 12, color: C.muted, padding: "0 0 6px", textAlign: "right" }}>
-                        VAT tính trên tiền hàng và phí vận chuyển, không tính trên phụ cấp kỹ thuật.
+                        VAT tính trên tiền hàng và phí vận chuyển, không tính trên phụ cấp kỹ thuật và thuế khác.
                       </div>
                     )}
 
