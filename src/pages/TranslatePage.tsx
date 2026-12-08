@@ -621,6 +621,24 @@ const TranslatePage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, running, contentStr, usageStr, draftStr, manualStr]);
 
+  // Ảnh chụp từng trang cho tab Hướng dẫn vận hành (lấy hình minh hoạ):
+  // đang dịch thì dùng ảnh vừa chọn; mở lại từ Lịch sử thì tải lại ảnh gốc đã lưu
+  async function getPageImages(): Promise<Blob[]> {
+    if (picked.kind !== "images") return [];
+    if (picked.files.length) return picked.files;
+    if (!docId) return [];
+    const { data } = await api.get(`/translate/history/${docId}/sources`);
+    const files: { url: string }[] = data.files || [];
+    const blobs = await Promise.all(
+      files.map((f) =>
+        fetch(f.url)
+          .then((r) => (r.ok ? r.blob() : null))
+          .catch(() => null)
+      )
+    );
+    return blobs.filter((b): b is Blob => !!b && b.type.startsWith("image/"));
+  }
+
   // Mở lại tài liệu đã lưu
   async function openHistory(id: string) {
     setOpening(id);
@@ -1067,6 +1085,9 @@ const TranslatePage: React.FC = () => {
                 onUsage={addUsage}
                 initial={manualDraft}
                 onChange={setManualDraft}
+                docId={docId}
+                docKind={picked.kind}
+                getPageImages={getPageImages}
               />
             </div>
           )}
