@@ -263,6 +263,7 @@ const Layout: React.FC = () => {
         links: [
           { to: "/quote-documents", label: "Kho báo giá" },
           { to: "/machine-videos", label: "Video vận hành máy" },
+          { to: "/manual-files", label: "File HDSD" },
           { to: "/machine-images", label: "Kho ảnh máy, linh kiện" },
           { to: "/translate", label: "Dịch tài liệu" },
           { to: "/ai-writer", label: "AI viết bài" },
@@ -302,6 +303,7 @@ const Layout: React.FC = () => {
             badgeTone: "rose",
             hint: prBadge.rejectedRecent ? `${prBadge.rejectedRecent} phiếu thu nợ bị từ chối, xem lý do` : "Khách còn nợ, báo đã thu tiền",
           },
+          { to: "/deposits", label: "Tiền đặt cọc", hint: "Tạo phiếu cọc của khách (chờ duyệt), xem cọc khách mình" },
         ],
       },
       {
@@ -318,6 +320,7 @@ const Layout: React.FC = () => {
         links: [
           { to: "/quote-documents", label: "Kho báo giá" },
           { to: "/machine-videos", label: "Video vận hành máy" },
+          { to: "/manual-files", label: "File HDSD" },
           { to: "/machine-images", label: "Kho ảnh máy, linh kiện" },
           { to: "/translate", label: "Dịch tài liệu" },
           { to: "/ai-writer", label: "AI viết bài" },

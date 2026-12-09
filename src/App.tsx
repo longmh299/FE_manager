@@ -49,6 +49,8 @@ import InvoiceStatusAdminPage from "./pages/InvoiceStatusAdminPage";
 import InvoiceTracePage from "./pages/InvoiceTracePage"; // ✅ NEW: truy xuất hóa đơn theo mã sản phẩm
 import QuoteDocumentsPage from "./pages/QuoteDocumentsPage";
 import MachineVideosPage from "./pages/MachineVideosPage";
+import ManualFilesPage from "./pages/ManualFilesPage";
+import ManualCreatePage from "./pages/ManualCreatePage";
 import PublicMachineVideoPage from "./pages/PublicMachineVideoPage"; // ✅ trang chia sẻ công khai, không đăng nhập
 // ✅ NEW: movements page
 import MovementsPage from "./pages/MovementsPage";
@@ -108,6 +110,8 @@ const App: React.FC = () => {
           <Route path="/customers/:id" element={<CustomerDetailPage />} />
           <Route path="quote-documents" element={<QuoteDocumentsPage />} />
           <Route path="machine-videos" element={<MachineVideosPage />} />
+          <Route path="manual-files" element={<ManualFilesPage />} />
+          <Route path="manual-files/new" element={<ManualCreatePage />} />
           <Route path="machine-images" element={<MachineImagesPage />} />
           <Route
             path="ai-writer"
@@ -237,7 +241,7 @@ const App: React.FC = () => {
           <Route
             path="deposits"
             element={
-              <RequireRole roles={["admin", "accountant"]}>
+              <RequireRole roles={["admin", "accountant", "staff"]}>
                 <DepositsPage />
               </RequireRole>
             }

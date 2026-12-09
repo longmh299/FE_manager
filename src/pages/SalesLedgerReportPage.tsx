@@ -42,6 +42,7 @@ type SalesLedgerRow = {
 
   paid: number;
   debt: number;
+  overpay?: number; // ✅ khách trả dư hoá đơn này, còn đang giữ (chỉ ở dòng đầu của hoá đơn)
 
   saleUserName: string;
   techUserName: string;
@@ -56,6 +57,7 @@ type Totals = {
   totalCost: number;
   totalPaid: number;
   totalDebt: number;
+  totalOverpay?: number; // ✅ tổng tiền khách trả dư đang giữ
 };
 
 type ReportData = {
@@ -173,13 +175,15 @@ function computeTotalsFromRows(rr: SalesLedgerRow[]): Totals {
   let totalCost = 0;
   let totalPaid = 0;
   let totalDebt = 0;
+  let totalOverpay = 0;
   for (const r of rr) {
+    totalOverpay += safeNum(r.overpay);
     totalRevenue += safeNum(r.lineAmount);
     totalCost += safeNum(r.costTotal);
     totalPaid += safeNum(r.paid);
     totalDebt += safeNum(r.debt);
   }
-  return { totalRevenue, totalCost, totalPaid, totalDebt };
+  return { totalRevenue, totalCost, totalPaid, totalDebt, totalOverpay };
 }
 
 function extractUserList(payload: any): StaffUser[] {
@@ -356,6 +360,7 @@ const SalesLedgerReportPage: React.FC = () => {
 
           paid: safeNum(r.paid),
           debt: safeNum(r.debt),
+          overpay: safeNum(r.overpay),
 
           saleUserName: String(r.saleUserName ?? ""),
           techUserName: String(r.techUserName ?? ""),
@@ -384,6 +389,7 @@ const SalesLedgerReportPage: React.FC = () => {
         totalCost: safeNum(rawTotals.totalCost),
         totalPaid: safeNum(rawTotals.totalPaid),
         totalDebt: safeNum(rawTotals.totalDebt),
+        totalOverpay: safeNum(rawTotals.totalOverpay),
       };
 
       // nếu BE không trả totals hoặc đang lọc client-side theo tên => tính lại cho đúng KPI
@@ -717,8 +723,9 @@ const SalesLedgerReportPage: React.FC = () => {
     const cost = data.totals.totalCost || 0;
     const paid = data.totals.totalPaid || 0;
     const debt = data.totals.totalDebt || 0;
+    const overpay = data.totals.totalOverpay || 0;
     const qtySum = rows.reduce((s, r) => s + safeNum(r.qty), 0);
-    return { revenue, cost, paid, debt, qtySum };
+    return { revenue, cost, paid, debt, overpay, qtySum };
   }, [data.totals, rows]);
 
   const invSummary = useMemo(() => {
@@ -865,7 +872,7 @@ const SalesLedgerReportPage: React.FC = () => {
       </div>
 
       {/* KPI */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <div className="text-xs text-slate-500">Doanh thu</div>
           <div className="text-lg font-semibold">{fmtMoney(kpi.revenue)}</div>
@@ -886,6 +893,10 @@ const SalesLedgerReportPage: React.FC = () => {
           <div className="text-xs text-slate-500">Còn nợ (gồm VAT)</div>
           <div className="text-lg font-semibold">{fmtMoney(kpi.debt)}</div>
         </div>
+        <div className="bg-white rounded-xl border border-indigo-200 p-4" title="Tiền khách trả dư các hoá đơn trong danh sách, chưa hoàn lại và chưa trừ vào hoá đơn khác">
+          <div className="text-xs text-indigo-700">Khách trả dư (đang giữ)</div>
+          <div className="text-lg font-semibold text-indigo-700">{fmtMoney(kpi.overpay)}</div>
+        </div>
       </div>
 
       {/* Table */}
@@ -898,7 +909,7 @@ const SalesLedgerReportPage: React.FC = () => {
         </div>
 
         <div className="overflow-auto max-h-[70vh]">
-          <table className="min-w-[1320px] w-full text-sm">
+          <table className="min-w-[1420px] w-full text-sm">
             <thead className="bg-slate-50">
               <tr className="text-left">
                 <th className="sticky top-0 z-10 bg-slate-50 px-4 py-3 border-b border-slate-200 whitespace-nowrap">Ngày</th>
@@ -915,6 +926,12 @@ const SalesLedgerReportPage: React.FC = () => {
 
                 <th className="sticky top-0 z-10 bg-slate-50 px-4 py-3 border-b border-slate-200 text-right whitespace-nowrap">Đã thanh toán (chưa VAT)</th>
                 <th className="sticky top-0 z-10 bg-slate-50 px-4 py-3 border-b border-slate-200 text-right whitespace-nowrap">Còn nợ (chưa VAT)</th>
+                <th
+                  className="sticky top-0 z-10 bg-slate-50 px-4 py-3 border-b border-slate-200 text-right whitespace-nowrap text-indigo-700"
+                  title="Khách trả dư hoá đơn này, công ty đang giữ (chưa hoàn, chưa trừ hoá đơn khác)"
+                >
+                  Khách dư
+                </th>
                 <th className="sticky top-0 z-10 bg-slate-50 px-4 py-3 border-b border-slate-200 whitespace-nowrap">NV sale</th>
                 <th className="sticky top-0 z-10 bg-slate-50 px-4 py-3 border-b border-slate-200 whitespace-nowrap">Kỹ thuật</th>
 
@@ -925,7 +942,7 @@ const SalesLedgerReportPage: React.FC = () => {
             <tbody>
               {!loading && pagedRows.length === 0 ? (
                 <tr>
-                  <td className="px-4 py-8 text-slate-500" colSpan={14}>
+                  <td className="px-4 py-8 text-slate-500" colSpan={15}>
                     Chưa có dữ liệu.
                   </td>
                 </tr>
@@ -984,6 +1001,9 @@ const SalesLedgerReportPage: React.FC = () => {
                     </td>
                     <td className="px-4 py-3 border-b border-slate-100 text-right text-red-700 font-semibold whitespace-nowrap">
                       {fmtMoney(r.debt)}
+                    </td>
+                    <td className="px-4 py-3 border-b border-slate-100 text-right text-indigo-700 font-semibold whitespace-nowrap">
+                      {safeNum(r.overpay) > 0.5 ? fmtMoney(safeNum(r.overpay)) : ""}
                     </td>
 
                     <td className="px-4 py-3 border-b border-slate-100 whitespace-nowrap">{r.saleUserName}</td>

@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import api, { postOnce } from "../api/client";
 import { PinActionDialog } from "../components/SecondPassword";
 import NewPartnerInline from "../components/NewPartnerInline";
+import DepositRequestDialog from "../components/DepositRequestDialog";
 import { useAuth } from "../context/AuthContext";
 
 type Kind = "RECEIPT" | "PAYMENT";
@@ -82,6 +83,9 @@ const DepositsPage: React.FC = () => {
   // gỡ trừ cọc nhầm (admin + mật khẩu cấp 2)
   const { user } = useAuth();
   const isAdmin = String(user?.role || "").toLowerCase() === "admin";
+  // ✅ sale: chỉ thấy cọc khách của mình; tạo phiếu cọc -> vào "Chờ duyệt thu chi", duyệt xong mới vào sổ
+  const isStaff = String(user?.role || "").toLowerCase() === "staff";
+  const [reqOpen, setReqOpen] = useState(false);
   const [unapply, setUnapply] = useState<{ dep: Deposit; invoiceId: string; invoiceCode: string | null; amount: number } | null>(null);
 
   // hoàn cọc
@@ -109,6 +113,7 @@ const DepositsPage: React.FC = () => {
       .get("/payment-accounts", { params: { active: 1 } })
       .then((r) => setAccounts(Array.isArray(r.data) ? r.data : []))
       .catch(() => setAccounts([]));
+    if (isStaff) return; // sale lập phiếu qua hộp "Tạo phiếu cọc" (tự tìm khách), không cần tải hết danh sách khách
     fetchPartners()
       .then(setPartners)
       .catch(() => setPartners([]));
@@ -187,25 +192,45 @@ const DepositsPage: React.FC = () => {
         <Link to="/cashbook" className="text-sm text-sky-700 hover:underline">
           ← Sổ quỹ
         </Link>
-        <button
-          type="button"
-          onClick={() => {
-            setOpenForm((v) => !v);
-            setMsg(null);
-          }}
-          className="ml-auto rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          + {isRec ? "Thu cọc khách" : "Trả cọc nhà cung cấp"}
-        </button>
+        {isStaff ? (
+          <button
+            type="button"
+            onClick={() => {
+              setReqOpen(true);
+              setMsg(null);
+            }}
+            className="ml-auto rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            + Tạo phiếu cọc khách
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setOpenForm((v) => !v);
+              setMsg(null);
+            }}
+            className="ml-auto rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            + {isRec ? "Thu cọc khách" : "Trả cọc nhà cung cấp"}
+          </button>
+        )}
       </div>
 
-      <p className="text-sm text-slate-500">
-        Tiền khách cọc (hoặc công ty cọc nhà cung cấp) khi <b>chưa có hoá đơn</b>. Tiền vào sổ quỹ ngay, không tính doanh số. Khi có hoá đơn, vào hoá
-        đơn bấm <b>Trừ tiền cọc</b>.
-      </p>
+      {isStaff ? (
+        <p className="text-sm text-slate-500">
+          Khách đặt cọc khi <b>chưa có hoá đơn</b>: bấm <b>Tạo phiếu cọc khách</b>, chọn khách, số tiền, tiền mặt hay chuyển khoản (kèm ảnh nếu có). Phiếu
+          vào <b>Chờ duyệt thu chi</b>, quản trị / kế toán duyệt xong mới vào sổ và hiện ở danh sách dưới. Không tính doanh số.
+        </p>
+      ) : (
+        <p className="text-sm text-slate-500">
+          Tiền khách cọc (hoặc công ty cọc nhà cung cấp) khi <b>chưa có hoá đơn</b>. Tiền vào sổ quỹ ngay, không tính doanh số. Khi có hoá đơn, vào hoá
+          đơn bấm <b>Trừ tiền cọc</b>.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
-        {(["RECEIPT", "PAYMENT"] as Kind[]).map((k) => (
+        {(isStaff ? (["RECEIPT"] as Kind[]) : (["RECEIPT", "PAYMENT"] as Kind[])).map((k) => (
           <button
             key={k}
             type="button"
@@ -384,7 +409,7 @@ const DepositsPage: React.FC = () => {
                       {d.note ? <div className="text-xs">{d.note}</div> : null}
                     </td>
                     <td className="px-3 py-2 text-right">
-                      {d.remaining > 0 && (
+                      {d.remaining > 0 && !isStaff && (
                         <button
                           type="button"
                           onClick={() =>
@@ -446,6 +471,20 @@ const DepositsPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {/* ✅ sale tạo phiếu cọc: gửi duyệt (giống báo thu cọc ở trang Công nợ của tôi) */}
+      {isStaff && (
+        <DepositRequestDialog
+          open={reqOpen}
+          accounts={accounts.map((a) => ({ id: a.id, code: "", name: a.name, type: a.type }))}
+          onClose={() => setReqOpen(false)}
+          onSent={(amt) => {
+            setReqOpen(false);
+            setMsg({ ok: true, text: `Đã gửi phiếu cọc ${money(amt)}. Phiếu đang chờ quản trị / kế toán duyệt, duyệt xong sẽ hiện ở danh sách.` });
+            load();
+          }}
+        />
+      )}
 
       <PinActionDialog
         open={!!unapply}

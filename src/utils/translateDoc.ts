@@ -9,6 +9,7 @@ import {
   BorderStyle,
   Document,
   HeadingLevel,
+  ImageRun,
   Packer,
   Paragraph,
   Table,
@@ -19,7 +20,10 @@ import {
 } from "docx";
 
 export type Block = {
-  type: "heading" | "paragraph" | "list" | "table" | "note";
+  type: "heading" | "paragraph" | "list" | "table" | "note" | "image";
+  /** ✅ ảnh của bản gốc (file Word): lưu trên R2, imgUrl là link xem (hết hạn thì xin lại theo imgKey) */
+  imgKey?: string;
+  imgUrl?: string;
   src?: string;
   vi?: string;
   srcRows?: string[][];
@@ -73,15 +77,27 @@ export async function imageToBase64(file: File, maxSide = 1800): Promise<{ data:
 }
 
 // ---------------------------------------------------------------- Word
-export type SrcItem = { type: Block["type"]; text?: string; rows?: string[][] };
+/** img: ảnh trong file Word (data URL) — không gửi dịch, giữ nguyên vị trí trong bản dịch */
+export type SrcItem = { type: Block["type"]; text?: string; rows?: string[][]; img?: string };
 
 export async function docxToItems(file: File): Promise<SrcItem[]> {
   const { value: html } = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() });
   const doc = new DOMParser().parseFromString(html, "text/html");
   const items: SrcItem[] = [];
   const txt = (el: Element) => (el.textContent || "").replace(/\s+/g, " ").trim();
+  // ✅ ảnh trong đoạn / bảng: tách thành mục ảnh riêng, đặt ngay sau phần chữ của đoạn đó
+  const imgsOf = (el: Element) =>
+    Array.from(el.querySelectorAll("img"))
+      .map((im) => im.getAttribute("src") || "")
+      .filter((src) => src.startsWith("data:image/"));
   for (const el of Array.from(doc.body.children)) {
     const tag = el.tagName.toLowerCase();
+    const imgs = imgsOf(el);
+    if (tag === "img") {
+      const src = el.getAttribute("src") || "";
+      if (src.startsWith("data:image/")) items.push({ type: "image", img: src });
+      continue;
+    }
     if (/^h[1-6]$/.test(tag)) {
       const t = txt(el);
       if (t) items.push({ type: "heading", text: t });
@@ -97,6 +113,7 @@ export async function docxToItems(file: File): Promise<SrcItem[]> {
       const t = txt(el);
       if (t) items.push({ type: "paragraph", text: t });
     }
+    for (const src of imgs) items.push({ type: "image", img: src });
   }
   return items;
 }
@@ -177,6 +194,7 @@ function gridTable(rows: string[][] | undefined) {
 
 function blockChildren(b: Block, side: "src" | "vi") {
   if (b.type === "table") return [gridTable(side === "src" ? b.srcRows : b.viRows)];
+  if (b.type === "image") return [new Paragraph({ children: [new TextRun({ text: "[Hình]", italics: true, color: "888888" })] })];
   const text = side === "src" ? b.src : b.vi;
   return textParas(text, {
     bold: b.type === "heading" || b.type === "note",
@@ -186,6 +204,25 @@ function blockChildren(b: Block, side: "src" | "vi") {
 
 /** mode "song-ngu": bảng 2 cột Gốc | Tiếng Việt.  mode "tieng-viet": chỉ bản dịch. */
 export async function downloadDocx(pages: DocPage[], fileName: string, mode: "song-ngu" | "tieng-viet") {
+  // ✅ tải trước ảnh của bản gốc để chèn vào file Word (ảnh lỗi / hết hạn link thì bỏ qua)
+  const imgData = new Map<Block, { data: ArrayBuffer; w: number; h: number }>();
+  for (const b of pages.flatMap((p) => p.blocks)) {
+    if (b.type !== "image" || !b.imgUrl) continue;
+    try {
+      const blob = await (await fetch(b.imgUrl)).blob();
+      const bmp = await createImageBitmap(blob);
+      const k = Math.min(1, 560 / bmp.width, 640 / bmp.height); // vừa khổ giấy A4
+      imgData.set(b, { data: await blob.arrayBuffer(), w: Math.round(bmp.width * k), h: Math.round(bmp.height * k) });
+    } catch {
+      /* bỏ qua ảnh lỗi */
+    }
+  }
+  const imagePara = (b: Block) => {
+    const x = imgData.get(b);
+    return x
+      ? new Paragraph({ alignment: AlignmentType.CENTER, children: [new ImageRun({ type: "jpg", data: x.data, transformation: { width: x.w, height: x.h } })] })
+      : new Paragraph({ children: [new TextRun({ text: "[Hình]", italics: true, color: "888888" })] });
+  };
   const children: (Paragraph | Table)[] = [];
   for (const p of pages) {
     if (p.title) children.push(new Paragraph({ text: p.title, heading: HeadingLevel.HEADING_2 }));
@@ -195,7 +232,8 @@ export async function downloadDocx(pages: DocPage[], fileName: string, mode: "so
     }
     if (mode === "tieng-viet") {
       for (const b of p.blocks) {
-        if (b.type === "table") children.push(gridTable(b.viRows));
+        if (b.type === "image") children.push(imagePara(b));
+        else if (b.type === "table") children.push(gridTable(b.viRows));
         else if (b.type === "heading") children.push(new Paragraph({ text: b.vi || "", heading: HeadingLevel.HEADING_3 }));
         else children.push(...blockChildren(b, "vi"));
         children.push(new Paragraph({ text: "" }));
@@ -216,9 +254,10 @@ export async function downloadDocx(pages: DocPage[], fileName: string, mode: "so
                   })
               ),
             }),
-            ...p.blocks.map(
-              (b) =>
-                new TableRow({
+            ...p.blocks.map((b) =>
+              b.type === "image"
+                ? new TableRow({ children: [new TableCell({ columnSpan: 2, children: [imagePara(b)] })] })
+                : new TableRow({
                   children: [
                     new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, children: blockChildren(b, "src") }),
                     new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, children: blockChildren(b, "vi") }),
@@ -265,7 +304,7 @@ export function pagesToDict(pages: DocPage[]): [string, string][] {
 export function pagesToPlainVi(pages: DocPage[]) {
   return pages
     .map((p) =>
-      [p.title ? `=== ${p.title} ===` : "", ...p.blocks.map((b) => (b.type === "table" ? (b.viRows || []).map((r) => r.join("\t")).join("\n") : b.vi || ""))]
+      [p.title ? `=== ${p.title} ===` : "", ...p.blocks.filter((b) => b.type !== "image").map((b) => (b.type === "table" ? (b.viRows || []).map((r) => r.join("\t")).join("\n") : b.vi || ""))]
         .filter(Boolean)
         .join("\n\n")
     )
@@ -276,9 +315,11 @@ export function pagesToPlainVi(pages: DocPage[]) {
 /** Ghép bản dịch tiếng Việt thành văn bản để AI đọc khi hỏi đáp */
 export function pagesToChatText(pages: DocPage[]) {
   const rowsText = (rows?: string[][]) => (rows || []).map((r) => r.join(" | ")).join("\n");
+  let imgNo = 0; // ✅ ảnh của bản gốc: đánh số [Hình 1], [Hình 2]... đúng vị trí (soạn HD vận hành dùng để chèn hình)
   return pages
     .map((p) => {
       const lines = p.blocks.map((b) => {
+        if (b.type === "image") return b.imgKey ? `[Hình ${++imgNo}]` : "";
         // Chỉ gửi bản tiếng Việt (bỏ chữ gốc) -> AI đọc ít hơn một nửa, tiền rẻ hơn một nửa
         if (b.type === "table") return `[Bảng]\n${rowsText(b.viRows ?? b.srcRows)}`;
         const head = b.type === "heading" ? "## " : b.type === "note" ? "⚠ " : "";
@@ -293,4 +334,9 @@ export function sheetsToChatText(sheets: SheetData[]) {
   return sheets
     .map((s) => `=== Sheet ${s.name} ===\n${(s.vi ?? s.src).map((r) => r.join(" | ")).join("\n")}`)
     .join("\n\n");
+}
+
+/** ✅ Ảnh của bản gốc theo đúng thứ tự [Hình 1], [Hình 2]... (khớp pagesToChatText) */
+export function pagesToFigureKeys(pages: DocPage[]) {
+  return pages.flatMap((p) => p.blocks).filter((b) => b.type === "image" && b.imgKey).map((b) => b.imgKey as string);
 }

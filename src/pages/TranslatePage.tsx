@@ -21,6 +21,7 @@ import {
   bytesToBase64,
   cellNeedsTranslate,
   docxToItems,
+  pagesToFigureKeys,
   downloadDocx,
   downloadTranslatedXlsx,
   imageToBase64,
@@ -295,21 +296,64 @@ const TranslatePage: React.FC = () => {
     }
 
     if (kind === "docx") {
-      const items = await docxToItems(files[0]);
-      if (!items.length) throw new Error("Không tìm thấy chữ trong file Word.");
-      const blocksRun = async (batch: SrcItem[], signal: AbortSignal): Promise<Block[]> => {
+      // ✅ ảnh đã crop trong Word: nhờ máy chủ cắt hẳn trước, không thì lấy ra nguyên ảnh chụp màn hình
+      let wordFile: File = files[0];
+      if (wordFile.size < 20 * 1024 * 1024) {
         try {
-          const r = await api.post(
-            "/translate/blocks",
-            { items: batch.map(({ text, rows }) => ({ text, rows })), context: ctx, mode: "doc", quality: Q },
-            { signal, ...LONG }
-          );
+          const b64 = bytesToBase64(new Uint8Array(await wordFile.arrayBuffer()));
+          const r = await api.post("/translate/docx-bake", { file: b64 }, LONG);
+          if (r.data?.baked && r.data?.file) {
+            const bin = atob(r.data.file);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            wordFile = new File([bytes], wordFile.name, { type: wordFile.type });
+          }
+        } catch {
+          /* không cắt được thì dùng file gốc */
+        }
+      }
+      const items = await docxToItems(wordFile);
+      if (!items.some((it) => it.type !== "image")) throw new Error("Không tìm thấy chữ trong file Word.");
+      // ✅ ảnh của bản gốc: lưu lên kho ảnh (R2) để bản dịch, file Word, HD vận hành đều có hình
+      const imgOf = new Map<SrcItem, { key: string; url: string }>();
+      // hình vẽ vector cũ của Word (EMF / WMF) máy chủ không đọc được -> bỏ qua luôn, không gửi lên
+      const RASTER = /^data:image\/(png|jpe?g|gif|webp|bmp|tiff?|svg\+xml)[;,]/i;
+      let skipped = 0;
+      for (const it of items) {
+        if (it.type !== "image" || !it.img) continue;
+        if (!RASTER.test(it.img)) {
+          skipped++;
+          continue;
+        }
+        try {
+          const r = await api.post("/translate/manual-image", { data: it.img, docId: docId || undefined }, LONG);
+          if (r.data?.key) imgOf.set(it, { key: r.data.key, url: r.data.url });
+        } catch {
+          skipped++;
+        }
+      }
+      if (skipped) setToast(`Bỏ qua ${skipped} hình không chuyển được (hình vẽ EMF/WMF của Word). Các hình khác vẫn giữ.`);
+      const blocksRun = async (batch: SrcItem[], signal: AbortSignal): Promise<Block[]> => {
+        const texts = batch.filter((it) => it.type !== "image");
+        try {
+          const r = texts.length
+            ? await api.post(
+                "/translate/blocks",
+                { items: texts.map(({ text, rows }) => ({ text, rows })), context: ctx, mode: "doc", quality: Q },
+                { signal, ...LONG }
+              )
+            : { data: { items: [] } };
           addUsage(r.data?.usage);
-          return batch.map((it, k) => {
-            const res = r.data.items?.[k] || {};
+          let k = 0;
+          return batch.flatMap((it): Block[] => {
+            if (it.type === "image") {
+              const im = imgOf.get(it);
+              return im ? [{ type: "image", imgKey: im.key, imgUrl: im.url }] : [];
+            }
+            const res = r.data.items?.[k++] || {};
             return it.type === "table"
-              ? { type: "table", srcRows: it.rows, viRows: res.viRows, untranslated: res.untranslated }
-              : { type: it.type, src: it.text, vi: res.vi, untranslated: res.untranslated };
+              ? [{ type: "table", srcRows: it.rows, viRows: res.viRows, untranslated: res.untranslated }]
+              : [{ type: it.type, src: it.text, vi: res.vi, untranslated: res.untranslated }];
           });
         } catch (e) {
           if (isTooBig(e) && batch.length > 1) {
@@ -319,7 +363,7 @@ const TranslatePage: React.FC = () => {
           throw e;
         }
       };
-      const batches = batchItems(items, (it) => it.text?.length ?? JSON.stringify(it.rows).length);
+      const batches = batchItems(items, (it) => (it.type === "image" ? 0 : it.text?.length ?? JSON.stringify(it.rows).length));
       return batches.map((b, k) => ({
         key: `d${k}`,
         label: `Phần ${k + 1}/${batches.length}`,
@@ -645,7 +689,20 @@ const TranslatePage: React.FC = () => {
     try {
       const { data: d } = await api.get(`/translate/history/${id}`);
       newSession();
-      const pages: DocPage[] = d.pages || [];
+      let pages: DocPage[] = d.pages || [];
+      // ✅ ảnh của bản gốc: link xem đã hết hạn -> xin link mới trước khi hiện
+      const imgKeys = pages.flatMap((p) => p.blocks).filter((b) => b.type === "image" && b.imgKey).map((b) => b.imgKey as string);
+      if (imgKeys.length) {
+        try {
+          const { data: u } = await api.post("/translate/manual-images", { keys: imgKeys });
+          pages = pages.map((p) => ({
+            ...p,
+            blocks: p.blocks.map((b) => (b.type === "image" && b.imgKey && u?.urls?.[b.imgKey] ? { ...b, imgUrl: u.urls[b.imgKey] } : b)),
+          }));
+        } catch {
+          /* không lấy được link mới: ảnh hiện trống, phần chữ vẫn dùng bình thường */
+        }
+      }
       const sh: SheetData[] = d.sheets || [];
       const models: UsageModel[] = d.usage?.models || [];
       const usageRec = Object.fromEntries(models.map((m) => [m.model, m]));
@@ -1088,6 +1145,7 @@ const TranslatePage: React.FC = () => {
                 docId={docId}
                 docKind={picked.kind}
                 getPageImages={getPageImages}
+                getDocFigures={() => pagesToFigureKeys(donePages)}
               />
             </div>
           )}
@@ -1291,6 +1349,15 @@ function RowsTable({ rows, muted }: { rows?: string[][]; muted?: boolean }) {
 
 function BlockText({ b, side }: { b: Block; side: "src" | "vi" }) {
   if (b.type === "table") return <RowsTable rows={side === "src" ? b.srcRows : b.viRows} muted={side === "src"} />;
+  // ✅ ảnh của bản gốc: hiện ở bản dịch (cột gốc ở chế độ song ngữ thì để trống cho đỡ lặp)
+  if (b.type === "image") {
+    if (side === "src") return null;
+    return b.imgUrl ? (
+      <img src={b.imgUrl} alt="" loading="lazy" className="mx-auto max-h-96 rounded border bg-slate-50" />
+    ) : (
+      <div className="text-sm italic text-slate-400">[Hình]</div>
+    );
+  }
   const text = side === "src" ? b.src : b.vi;
   const cls =
     b.type === "heading"

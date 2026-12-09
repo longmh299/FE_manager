@@ -12,6 +12,7 @@ import { postOnce } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { ToastHost, useToast } from "../components/Toast";
 import PaymentRequestsPanel from "../components/PaymentRequestsPanel";
+import VoucherCustomerPicker, { type VoucherCustomer } from "../components/VoucherCustomerPicker";
 import { DialogShell, PinActionDialog, PinSettingsDialog, VoidPaymentDialog, type VoidTarget } from "../components/SecondPassword";
 
 /* ========================= types ========================= */
@@ -434,7 +435,19 @@ const CashbookLedger: React.FC = () => {
   /* ---------- modals ---------- */
   // lines: 1 dòng = phiếu thường; 2–5 dòng = thu / chi từ nhiều tài khoản (mỗi dòng 1 phiếu, cùng nội dung)
   type VoucherLine = { accountId: string; amount: number };
-  type VoucherForm = { type: "RECEIPT" | "PAYMENT"; date: string; lines: VoucherLine[]; personName: string; subject: string; note: string; refNo: string };
+  type VoucherForm = {
+    type: "RECEIPT" | "PAYMENT";
+    date: string;
+    lines: VoucherLine[];
+    personName: string;
+    subject: string;
+    note: string;
+    refNo: string;
+    // ✅ gắn khách hàng; useCredit: chi từ tiền dư của khách / thu giữ làm tiền của khách
+    partner: VoucherCustomer;
+    useCredit: boolean;
+    credit: number;
+  };
   const MAX_VOUCHER_LINES = 5;
   const [voucher, setVoucher] = useState<VoucherForm | null>(null);
   const [transfer, setTransfer] = useState<{ date: string; fromAccountId: string; toAccountId: string; amount: number; note: string; refNo: string } | null>(null);
@@ -450,7 +463,18 @@ const CashbookLedger: React.FC = () => {
   const defaultAccId = (selAcc?.isActive ? selAcc.id : "") || defaultCashId;
   const openVoucher = (type: "RECEIPT" | "PAYMENT") => {
     setFormErr(null);
-    setVoucher({ type, date: today, lines: [{ accountId: defaultAccId, amount: 0 }], personName: "", subject: "", note: "", refNo: "" });
+    setVoucher({
+      type,
+      date: today,
+      lines: [{ accountId: defaultAccId, amount: 0 }],
+      personName: "",
+      subject: "",
+      note: "",
+      refNo: "",
+      partner: null,
+      useCredit: false,
+      credit: 0,
+    });
   };
   const openTransfer = () => {
     setFormErr(null);
@@ -498,8 +522,45 @@ const CashbookLedger: React.FC = () => {
     if (multi && new Set(lines.map((l) => l.accountId)).size !== lines.length) return setFormErr("Mỗi dòng phải là một quỹ / tài khoản khác nhau.");
     if (lines.some((l) => !l.amount)) return setFormErr(multi ? "Nhập số tiền cho tất cả các dòng." : "Nhập số tiền.");
     if (!voucher.note.trim()) return setFormErr("Ghi nội dung thu chi.");
-    const { lines: _l, ...rest } = voucher;
+    const amountAll = lines.reduce((t, l) => t + l.amount, 0);
+
+    // ✅ gắn khách = đi vào SỐ DƯ của khách: phiếu thu cộng vào số dư, phiếu chi trừ số dư (trả lại tiền khách)
+    if (voucher.partner) {
+      if (multi) return setFormErr("Phiếu gắn khách chỉ dùng 1 quỹ / tài khoản.");
+      if (voucher.type === "PAYMENT" && amountAll > voucher.credit + 0.5)
+        return setFormErr(
+          voucher.credit > 0.5
+            ? `Khách chỉ có ${money(voucher.credit)} đ số dư để trả lại. Muốn chi khoản khác thì bỏ chọn khách, ghi tên ở ô Người nhận.`
+            : "Khách không có số dư để trả lại. Muốn chi khoản khác thì bỏ chọn khách, ghi tên ở ô Người nhận."
+        );
+      const p = voucher.partner;
+      let codes = "";
+      run(
+        async () => {
+          const body = { partnerId: p.id, amount: amountAll, date: voucher.date, accountId: lines[0].accountId, note: voucher.note.trim(), refNo: voucher.refNo || undefined };
+          if (voucher.type === "PAYMENT") {
+            const r = await postOnce("/deposits/refund-partner", body);
+            const list: Array<{ code?: string }> = r.data?.data?.vouchers || [];
+            codes = list.map((x) => String(x?.code || "")).filter(Boolean).join(", ");
+          } else {
+            const r = await postOnce("/deposits", { ...body, type: "RECEIPT" });
+            codes = String(r.data?.data?.code || "");
+          }
+        },
+        () =>
+          voucher.type === "PAYMENT"
+            ? `Đã lập phiếu chi ${codes}: trả ${money(amountAll)} đ cho ${p.name}, trừ vào số dư của khách.`
+            : `Đã lập phiếu thu ${codes}: ${money(amountAll)} đ cộng vào số dư của ${p.name}.`,
+        () => setVoucher(null)
+      );
+      return;
+    }
+
+    const { lines: _l, partner: _p, useCredit: _u, credit: _c, ...rest } = voucher;
     void _l;
+    void _p;
+    void _u;
+    void _c;
     const payload = {
       ...rest,
       accountId: lines[0].accountId,
@@ -1075,7 +1136,11 @@ const CashbookLedger: React.FC = () => {
       <DialogShell
         open={!!voucher}
         title={voucher?.type === "RECEIPT" ? "Lập phiếu thu" : "Lập phiếu chi"}
-        subtitle={voucher?.type === "RECEIPT" ? "Thu khác, không gắn hoá đơn." : "Chi phí, không gắn hoá đơn."}
+        subtitle={
+          voucher?.type === "RECEIPT"
+            ? "Thu khác, không gắn hoá đơn. Chọn khách thì tiền vào số dư của khách."
+            : "Chi phí, không gắn hoá đơn. Chọn khách thì trừ vào số dư của khách."
+        }
         onClose={() => setVoucher(null)}
         width="max-w-lg"
         footer={
@@ -1114,7 +1179,7 @@ const CashbookLedger: React.FC = () => {
                     onChange={(v) => setVoucher({ ...voucher, lines: [{ ...voucher.lines[0], accountId: v }] })}
                   />
                 </label>
-                {viewAccounts.filter((a) => a.isActive).length >= 2 && (
+                {viewAccounts.filter((a) => a.isActive).length >= 2 && !voucher.partner && (
                   <button
                     type="button"
                     className="text-sm font-medium text-sky-700 hover:underline"
@@ -1187,6 +1252,26 @@ const CashbookLedger: React.FC = () => {
                 </div>
               </>
             )}
+            <VoucherCustomerPicker
+              type={voucher.type}
+              value={voucher.partner}
+              inputCls={inputCls}
+              labelCls={labelCls}
+              onChange={({ partner, useCredit, credit }) =>
+                setVoucher((v) =>
+                  v
+                    ? {
+                        ...v,
+                        partner,
+                        useCredit,
+                        credit,
+                        personName: partner && !v.personName ? partner.name : v.personName,
+                        lines: partner && v.lines.length > 1 ? v.lines.slice(0, 1) : v.lines,
+                      }
+                    : v
+                )
+              }
+            />
             <label className="block">
               <span className={labelCls}>Nội dung</span>
               <input

@@ -16,7 +16,7 @@ import { imageToBase64 } from "../../utils/translateDoc";
 /** Nháp lưu kèm tài liệu trong Lịch sử */
 export type ManualDraft = { html: string; updatedAt?: string };
 type UsageSummary = { cost: number; models: { model: string; calls: number; input: number; output: number; thinking: number; cost: number }[] };
-type AiBlock = {
+export type AiBlock = {
   type: "p" | "ul" | "ol" | "warn" | "table" | "figure";
   text: string;
   items: string[];
@@ -27,7 +27,7 @@ type AiBlock = {
   pageKey?: string;
   box?: number[];
 };
-type AiManual = { title: string; subtitle: string; sections: { heading: string; blocks: AiBlock[] }[] };
+export type AiManual = { title: string; subtitle: string; sections: { heading: string; blocks: AiBlock[] }[] };
 
 // Nội dung gửi lên BE để tạo file Word (đọc từ khung soạn thảo)
 type Run = { t: string; b?: boolean; i?: boolean };
@@ -50,6 +50,12 @@ type Props = {
   getPageImages?: () => Promise<Blob[]>;
   /** loại tài liệu gốc — để báo khi không tự lấy được hình */
   docKind?: string | null;
+  /** ✅ tài liệu Word: ảnh gốc đã lưu (theo thứ tự [Hình 1], [Hình 2]... trong bản dịch) */
+  getDocFigures?: () => string[];
+  /** ✅ trang Tạo HDSD (chat với AI): ẩn nút "AI soạn lại", đổi chữ nút lưu, báo ra ngoài khi lưu xong */
+  hideRedraft?: boolean;
+  publishLabel?: string;
+  onPublished?: () => void;
 };
 
 function errMsg(e: unknown) {
@@ -88,7 +94,9 @@ const figHtml = (f: { key: string; url: string; caption?: string; pageKey?: stri
 const WARN_RE = /^(cảnh báo|chú ý|nguy hiểm|lưu ý)\s*[:!-]/i;
 
 /** Kết quả AI -> HTML cho khung soạn thảo */
-function aiToHtml(m: AiManual) {
+// dùng lại ở trang Tạo HDSD (chat với AI)
+// eslint-disable-next-line react-refresh/only-export-components
+export function aiToHtml(m: AiManual) {
   const block = (b: AiBlock) => {
     if (b.type === "figure") return b.key && b.url ? figHtml({ key: b.key, url: b.url, caption: b.text, pageKey: b.pageKey, box: b.box }) : "";
     if (b.type === "ul" || b.type === "ol") {
@@ -314,9 +322,13 @@ const ToolBtn: React.FC<{ onClick: () => void; title: string; children: React.Re
   </button>
 );
 
-const ManualPanel: React.FC<Props> = ({ docText, context, quality, onUsage, initial, onChange, docId, getPageImages, docKind }) => {
+const ManualPanel: React.FC<Props> = ({
+  docText, context, quality, onUsage, initial, onChange, docId, getPageImages, docKind, getDocFigures, hideRedraft, publishLabel, onPublished,
+}) => {
   const [html, setHtml] = useState<string>(() => (initial?.html ? sanitize(initial.html) : ""));
-  const [busy, setBusy] = useState<"" | "draft" | "docx" | "pdf" | "img">("");
+  const [busy, setBusy] = useState<"" | "draft" | "docx" | "pdf" | "img" | "publish">("");
+  // ✅ đưa sang trang File HDSD
+  const [pub, setPub] = useState<{ title: string; machineCode: string; existing: { title: string; updatedAt: string } | null } | null>(null);
   const [progress, setProgress] = useState("");
   const [selFig, setSelFig] = useState<HTMLElement | null>(null);
   const [crop, setCrop] = useState<{ fig: HTMLElement; src: string; box: Box } | null>(null);
@@ -389,10 +401,18 @@ const ManualPanel: React.FC<Props> = ({ docText, context, quality, onUsage, init
           /* ảnh lỗi -> bỏ qua */
         }
       }
-      setProgress(images.length ? `AI đang đọc ${images.length} trang và soạn… (1–3 phút)` : "AI đang soạn… (khoảng 1 phút)");
+      // tài liệu Word: dùng luôn ảnh gốc đã lưu khi dịch
+      const figures = images.length ? [] : (getDocFigures?.() || []).slice(0, 40);
+      setProgress(
+        images.length
+          ? `AI đang đọc ${images.length} trang và soạn… (1–3 phút)`
+          : figures.length
+          ? `AI đang xem ${figures.length} hình và soạn… (1–3 phút)`
+          : "AI đang soạn… (khoảng 1 phút)"
+      );
       const r = await api.post(
         "/translate/manual-draft",
-        { doc: docText, context, quality, images, docId: docId || undefined },
+        { doc: docText, context, quality, images, figures: figures.length ? figures : undefined, docId: docId || undefined },
         { timeout: 8 * 60 * 1000 }
       );
       onUsage?.(r.data.usage);
@@ -403,7 +423,7 @@ const ManualPanel: React.FC<Props> = ({ docText, context, quality, onUsage, init
       setMsg({
         type: "ok",
         text:
-          (images.length
+          (images.length || figures.length
             ? n
               ? `AI đã soạn xong, kèm ${n} ảnh minh hoạ. Bấm vào ảnh để chỉnh khung / thay / xoá.`
               : "AI đã soạn xong nhưng không thấy hình minh hoạ phù hợp trong ảnh trang."
@@ -565,6 +585,47 @@ const ManualPanel: React.FC<Props> = ({ docText, context, quality, onUsage, init
     return { blob: r.data as Blob, name, title };
   }
 
+  /** Mở hộp "Tải lên HDSD": tên mặc định = tiêu đề hướng dẫn; tài liệu này đã tải lên trước thì báo sẽ thay bản cũ */
+  async function openPublish() {
+    const root = ed.current;
+    if (!root || !readBlocks(root).length) return setMsg({ type: "err", text: "Hướng dẫn đang trống" });
+    const title = root.querySelector("h1")?.textContent?.trim() || "Hướng dẫn vận hành";
+    let existing: { title: string; updatedAt: string } | null = null;
+    if (docId) {
+      try {
+        const { data } = await api.get("/manual-files", { params: { sourceDocId: docId } });
+        const it = data?.items?.[0];
+        if (it) existing = { title: String(it.title || ""), updatedAt: String(it.updatedAt || "") };
+      } catch {
+        /* không kiểm tra được thì vẫn cho tải lên */
+      }
+    }
+    setPub({ title: existing?.title || title, machineCode: "", existing });
+  }
+  async function doPublish() {
+    if (!pub || !ed.current) return;
+    if (!pub.title.trim()) return setMsg({ type: "err", text: "Nhập tên hướng dẫn." });
+    setBusy("publish");
+    setMsg(null);
+    try {
+      const { data } = await api.post(
+        "/manual-files/from-manual",
+        { title: pub.title.trim(), machineCode: pub.machineCode.trim() || undefined, blocks: readBlocks(ed.current), sourceDocId: docId || undefined },
+        { timeout: 2 * 60 * 1000 }
+      );
+      setPub(null);
+      onPublished?.();
+      setMsg({
+        type: "ok",
+        text: data?.replaced ? "Đã cập nhật bản mới vào trang File HDSD." : "Đã tải lên trang File HDSD. Mọi người vào Tài liệu → File HDSD để xem, tải về.",
+      });
+    } catch (e) {
+      setMsg({ type: "err", text: errMsg(e) });
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function downloadDocx() {
     setBusy("docx");
     setMsg(null);
@@ -640,7 +701,9 @@ td{writing-mode:horizontal-tb!important;transform:none!important}
           <p className="mt-2 text-sm text-slate-500">
             {docKind === "images"
               ? "📷 Tài liệu chụp ảnh: AI tự cắt hình minh hoạ từ ảnh trang, chèn dưới từng bước."
-              : "Tài liệu PDF / Word / Excel: chưa tự lấy hình — soạn xong dùng nút 🖼 Ảnh để chèn ảnh."}
+              : docKind === "docx"
+              ? "📘 Tài liệu Word: AI dùng hình gốc trong file, chèn dưới từng bước."
+              : "Tài liệu PDF / Excel: chưa tự lấy hình — soạn xong dùng nút 🖼 Ảnh để chèn ảnh."}
           </p>
           <button
             onClick={makeDraft}
@@ -657,7 +720,7 @@ td{writing-mode:horizontal-tb!important;transform:none!important}
 
   // ------------------------------------------------------------ đang sửa
   return (
-    <div className="space-y-3 pb-24 md:pb-4">
+    <div className="space-y-3 pb-40 md:pb-4">
       {/* thanh công cụ dính trên khi cuộn (dưới thanh tab) */}
       <div className="sticky top-12 z-10 -mx-3 flex gap-1.5 overflow-x-auto border-b bg-slate-50 px-3 py-2 md:mx-0 md:rounded-xl md:border">
         <ToolBtn title="In đậm" onClick={() => exec("bold")}>
@@ -733,9 +796,11 @@ td{writing-mode:horizontal-tb!important;transform:none!important}
         }}
       />
 
-      <button onClick={makeDraft} disabled={!!busy} className="w-full text-center text-sm text-slate-500 underline disabled:opacity-50">
-        {busy === "draft" ? progress || "AI đang soạn lại…" : "↻ Cho AI soạn lại từ đầu"}
-      </button>
+      {!hideRedraft && (
+        <button onClick={makeDraft} disabled={!!busy} className="w-full text-center text-sm text-slate-500 underline disabled:opacity-50">
+          {busy === "draft" ? progress || "AI đang soạn lại…" : "↻ Cho AI soạn lại từ đầu"}
+        </button>
+      )}
 
       {crop && <CropModal src={crop.src} box={crop.box} busy={busy === "img"} onCancel={() => setCrop(null)} onSave={(b) => saveCrop(b)} />}
 
@@ -783,7 +848,61 @@ td{writing-mode:horizontal-tb!important;transform:none!important}
             {busy === "pdf" ? "Đang chuẩn bị…" : "🖨 Xuất PDF"}
           </button>
         </div>
+        <div className="mx-auto mt-2 flex max-w-3xl">
+          <button
+            onClick={openPublish}
+            disabled={!!busy}
+            className="h-11 flex-1 rounded-xl border border-emerald-300 bg-emerald-50 text-[15px] font-semibold text-emerald-800 active:bg-emerald-100 disabled:opacity-50"
+          >
+            {busy === "publish" ? "Đang lưu…" : publishLabel || "📤 Tải lên HDSD"}
+          </button>
+        </div>
       </div>
+
+      {/* ✅ hộp tải lên trang File HDSD */}
+      {pub && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4" onClick={() => busy !== "publish" && setPub(null)}>
+          <div className="w-full max-w-md space-y-3 rounded-t-2xl bg-white p-4 shadow-xl sm:rounded-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Tải lên HDSD">
+            <div className="text-base font-semibold text-slate-800">Tải lên trang File HDSD</div>
+            <p className="text-sm text-slate-500">Tạo file Word theo mẫu công ty từ nội dung đang sửa, đưa vào Tài liệu → File HDSD. Mọi người đều xem và tải về được.</p>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium text-slate-700">Tên hướng dẫn</span>
+              <input
+                className="h-11 w-full rounded-lg border px-3 text-[16px]"
+                value={pub.title}
+                onChange={(e) => setPub({ ...pub, title: e.target.value })}
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium text-slate-700">Mã máy (không bắt buộc)</span>
+              <input
+                className="h-11 w-full rounded-lg border px-3 text-[16px]"
+                placeholder="vd DZ-400"
+                value={pub.machineCode}
+                onChange={(e) => setPub({ ...pub, machineCode: e.target.value })}
+              />
+            </label>
+            {pub.existing && (
+              <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                Tài liệu này đã tải lên trước đó ({pub.existing.title}
+                {pub.existing.updatedAt ? `, ${new Date(pub.existing.updatedAt).toLocaleDateString("vi-VN")}` : ""}). Tải lên lần này sẽ <b>thay bản cũ</b>.
+              </div>
+            )}
+            <div className="flex gap-2 pt-1">
+              <button onClick={() => setPub(null)} disabled={busy === "publish"} className="h-11 flex-1 rounded-xl border font-medium">
+                Huỷ
+              </button>
+              <button
+                onClick={doPublish}
+                disabled={busy === "publish"}
+                className="h-11 flex-1 rounded-xl bg-emerald-600 font-semibold text-white disabled:opacity-60"
+              >
+                {busy === "publish" ? "Đang tải lên…" : pub.existing ? "Thay bản cũ" : "Tải lên"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
