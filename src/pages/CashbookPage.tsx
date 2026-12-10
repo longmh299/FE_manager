@@ -345,6 +345,32 @@ const CashbookLedger: React.FC = () => {
   const [to, setTo] = useState(today);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [sel, setSel] = useState<string>("");
+  const [exporting, setExporting] = useState(false);
+
+  /** ✅ Xuất Excel tổng hợp phiếu thu chi của TẤT CẢ tài khoản trong khoảng ngày đang chọn (thu trước chi sau trong ngày) */
+  async function exportExcel() {
+    setExporting(true);
+    try {
+      const res = await api.get("/cashbook/export", { params: { from, to }, responseType: "blob" });
+      const url = URL.createObjectURL(new Blob([res.data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `thu-chi-${from}-${to}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      let msg = "Xuất Excel thất bại";
+      try {
+        const t = await (e?.response?.data as Blob)?.text?.();
+        if (t) msg = JSON.parse(t)?.message || msg;
+      } catch {
+        /* giữ câu mặc định */
+      }
+      toast.push({ type: "error", title: "Lỗi", message: msg });
+    } finally {
+      setExporting(false);
+    }
+  }
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [loading, setLoading] = useState(false);
@@ -715,6 +741,15 @@ const CashbookLedger: React.FC = () => {
             <input type="date" aria-label="Từ ngày" className={`${inputBase} w-0 flex-1 md:w-auto md:flex-none`} value={from} onChange={(e) => e.target.value && setFrom(e.target.value)} />
             <span className="text-slate-400">–</span>
             <input type="date" aria-label="Đến ngày" className={`${inputBase} w-0 flex-1 md:w-auto md:flex-none`} value={to} onChange={(e) => e.target.value && setTo(e.target.value)} />
+            <button
+              type="button"
+              onClick={exportExcel}
+              disabled={exporting}
+              title="Excel tổng hợp phiếu thu chi của tất cả tài khoản trong khoảng ngày này"
+              className="ml-1 shrink-0 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              {exporting ? "Đang xuất…" : "Xuất Excel"}
+            </button>
           </div>
         </div>
       </div>
