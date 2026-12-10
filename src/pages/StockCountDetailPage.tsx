@@ -6,8 +6,12 @@ import api from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { PinActionDialog } from "../components/SecondPassword"; // ✅ ghi sổ kiểm kê: chỉ quản trị + mật khẩu cấp 2
 
+// ✅ so sánh tên tiếng Việt cho sắp xếp A→Z
+const viCollator = new Intl.Collator("vi", { sensitivity: "base", numeric: true });
+
 type Location = {
   id: string;
+
   code: string;
   name: string;
 };
@@ -200,7 +204,9 @@ const StockCountDetailPage: React.FC = () => {
   const isPosted = data?.status === "posted";
   const isReadOnly = isPosted || locked;
 
-  const tabLines = data?.lines.filter((l) => l.item?.kind === activeTab) ?? [];
+  // ✅ Linh kiện: xếp theo tên A→Z (tiếng Việt, số trong tên xếp đúng 2 < 10); máy giữ thứ tự theo mã
+  const tabLines = (data?.lines.filter((l) => l.item?.kind === activeTab) ?? []).slice();
+  if (activeTab === "PART") tabLines.sort((a, b) => viCollator.compare(a.item?.name ?? "", b.item?.name ?? ""));
   const rawOf = (l: StockCountLine) => String(editingValues[l.id] ?? (l.countedQty == null ? "" : String(l.countedQty)));
   const isCounted = (l: StockCountLine) => rawOf(l).trim() !== "";
   const hasDiff = (l: StockCountLine) => isCounted(l) && parseNumber(rawOf(l)) !== parseNumber(l.bookQty ?? "0");
