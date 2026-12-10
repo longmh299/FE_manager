@@ -65,6 +65,7 @@ type Summary = {
   totalRaw?: number;
   auto?: boolean;
   voice?: { enabled: boolean; provider: "google" | "fpt"; style: VoiceStyle }; // ✅ MỚI: giọng đọc AI
+  audio?: "bat" | "tat" | "tu-dong"; // ✅ MỚI: tiếng gốc của video
   clipSec?: { min: number; max: number };
   workerSeenAt: string | null;
   telegram: boolean;
@@ -195,6 +196,18 @@ const MktPage: React.FC = () => {
     }
   }
 
+  /** ✅ MỚI — Admin: tiếng gốc của clip (bật / tắt / AI tự tắt khi có người nói) */
+  async function saveAudio(mode: NonNullable<Summary["audio"]>) {
+    try {
+      await api.post("/mkt/settings/audio", { mode });
+      setToast(mode === "bat" ? "Clip giữ tiếng gốc" : mode === "tat" ? "Clip tắt tiếng gốc" : "AI tự tắt tiếng khi có người nói");
+      load();
+    } catch (e) {
+      const err = e as { response?: { status?: number } };
+      setToast(err?.response?.status === 403 ? "Chỉ admin được đổi" : errMsg(e));
+    }
+  }
+
   /** Admin: gạt chế độ Tự động / Bán tự động */
   async function setAuto(on: boolean) {
     if (!sum || (sum.auto !== false) === on) return;
@@ -311,6 +324,38 @@ const MktPage: React.FC = () => {
               ? "Video thô mới upload là AI tự làm."
               : "AI chỉ làm video được bấm “Cho AI làm” ở tab Video thô."}{" "}
             Clip làm xong vẫn chờ duyệt rồi mới đăng.
+          </span>
+        </div>
+      )}
+
+      {/* ✅ MỚI: tiếng gốc của video */}
+      {sum && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border bg-white px-3 py-2">
+          <span className="text-sm font-medium text-slate-700">🔊 Tiếng gốc</span>
+          <div className="inline-flex rounded-full bg-slate-100 p-0.5 text-sm">
+            {(
+              [
+                ["bat", "Bật"],
+                ["tu-dong", "Tự động"],
+                ["tat", "Tắt"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                onClick={() => (sum.audio ?? "bat") !== v && saveAudio(v)}
+                className={`rounded-full px-3 py-1 ${(sum.audio ?? "bat") === v ? "bg-indigo-600 text-white shadow-sm" : "text-slate-600"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-slate-500">
+            {(sum.audio ?? "bat") === "bat"
+              ? "Giữ tiếng máy (và mọi tiếng trong video)."
+              : sum.audio === "tat"
+                ? "Clip không có tiếng gốc."
+                : "Giữ tiếng máy, nhưng đoạn nào AI nghe thấy người nói chuyện thì tắt tiếng."}{" "}
+            Áp dụng cho clip dựng từ lần sau.
           </span>
         </div>
       )}
