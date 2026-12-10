@@ -282,6 +282,10 @@ const StockCountDetailPage: React.FC = () => {
     if (next) requestAnimationFrame(() => qtyRefs.current[next.id]?.focus());
   };
 
+  // ✅ cộng trừ số lẻ trong JS hay ra 22.599999999999994 -> làm tròn 3 chữ số rồi mới hiện
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  const fmtQty = (n: number) => r3(n).toLocaleString("vi-VN", { maximumFractionDigits: 3 });
+
   const totals = useMemo(() => {
     const lines = tabLines || [];
     let book = 0;
@@ -296,7 +300,7 @@ const StockCountDetailPage: React.FC = () => {
       counted += c;
       diff += c - b;
     }
-    return { book, counted, diff };
+    return { book: r3(book), counted: r3(counted), diff: r3(diff) };
   }, [tabLines, editingValues]);
 
   const applyPeriodLockIfNeeded = (msg: string) => {
@@ -326,7 +330,7 @@ const StockCountDetailPage: React.FC = () => {
         const newLines = prev.lines.map((l) => {
           if (l.id !== line.id) return l;
           const book = parseNumber(l.bookQty ?? "0");
-          const diff = isBlank ? 0 : parseNumber(value) - book;
+          const diff = isBlank ? 0 : r3(parseNumber(value) - book);
           return {
             ...l,
             countedQty: isBlank ? null : value,
@@ -447,8 +451,9 @@ const StockCountDetailPage: React.FC = () => {
 
   const renderDiff = (diffStr?: string) => {
     if (diffStr == null) return "";
-    const diff = Number(diffStr);
-    if (Number.isNaN(diff)) return diffStr;
+    const diff0 = Number(diffStr);
+    if (Number.isNaN(diff0)) return diffStr;
+    const diff = r3(diff0);
     const style: React.CSSProperties = {
       fontWeight: 500,
     };
@@ -630,9 +635,9 @@ const StockCountDetailPage: React.FC = () => {
 
                 {/* ✅ mini summary theo tab */}
                 <div style={{ fontSize: 12, color: "#4a5568", marginTop: 6 }}>
-                  Tổng tab {activeTab === "PART" ? "Linh kiện" : "Máy"} • Tồn sổ:{" "}
-                  <b>{totals.book}</b> • Thực đếm: <b>{totals.counted}</b> • Chênh:{" "}
-                  <b>{totals.diff > 0 ? `+${totals.diff}` : totals.diff}</b>
+                  Tổng tab {activeTab === "PART" ? "Linh kiện" : "Máy"} • Tồn sổ (lúc tạo phiếu):{" "}
+                  <b>{fmtQty(totals.book)}</b> • Thực đếm: <b>{fmtQty(totals.counted)}</b> • Chênh:{" "}
+                  <b>{totals.diff > 0 ? `+${fmtQty(totals.diff)}` : fmtQty(totals.diff)}</b>
                 </div>
               </div>
 
@@ -902,7 +907,7 @@ const StockCountDetailPage: React.FC = () => {
                     <th style={thStyle}>Mã hàng</th>
                     <th style={thStyle}>Tên hàng</th>
                     <th style={thStyle}>ĐVT</th>
-                    <th style={{ ...thStyle, textAlign: "right" }}>Tồn sổ</th>
+                    <th style={{ ...thStyle, textAlign: "right" }} title="Tồn sổ sách tại thời điểm tạo phiếu — không đổi theo xuất nhập sau đó">Tồn sổ (lúc tạo)</th>
                     <th style={thStyle}>Thực đếm</th>
                     <th style={{ ...thStyle, textAlign: "right" }}>Chênh lệch</th>
                   </tr>
