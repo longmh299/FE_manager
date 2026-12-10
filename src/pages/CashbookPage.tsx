@@ -56,6 +56,7 @@ type LedgerRow = {
   voidReason: string | null;
   voidedBy: string | null;
   balance: number | null;
+  beforeOpening?: boolean; // ✅ phiếu trước ngày mở sổ: chỉ để xem, không tính số dư
 };
 type Ledger = {
   account: { id: string; code: string; name: string; type: string; openingDate: string | null } | null;
@@ -64,6 +65,7 @@ type Ledger = {
   thu: number;
   chi: number;
   closing: number | null;
+  beforeOpening?: { count: number; thu: number; chi: number };
   rows: LedgerRow[];
 };
 
@@ -317,7 +319,7 @@ function buildTrend(opening: number, rows: LedgerRow[], from: string, to: string
   if (end < from) return [];
   const net = new Map<string, number>();
   for (const r of rows) {
-    if (r.voided) continue;
+    if (r.voided || r.beforeOpening) continue;
     net.set(r.date, (net.get(r.date) || 0) + (r.type === "RECEIPT" ? r.amount : -r.amount));
   }
   const pts: TrendPoint[] = [];
@@ -343,6 +345,32 @@ const CashbookLedger: React.FC = () => {
   const [to, setTo] = useState(today);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [sel, setSel] = useState<string>("");
+  const [exporting, setExporting] = useState(false);
+
+  /** ✅ Xuất Excel tổng hợp phiếu thu chi của TẤT CẢ tài khoản trong khoảng ngày đang chọn (thu trước chi sau trong ngày) */
+  async function exportExcel() {
+    setExporting(true);
+    try {
+      const res = await api.get("/cashbook/export", { params: { from, to }, responseType: "blob" });
+      const url = URL.createObjectURL(new Blob([res.data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `thu-chi-${from}-${to}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      let msg = "Xuất Excel thất bại";
+      try {
+        const t = await (e?.response?.data as Blob)?.text?.();
+        if (t) msg = JSON.parse(t)?.message || msg;
+      } catch {
+        /* giữ câu mặc định */
+      }
+      toast.push({ type: "error", title: "Lỗi", message: msg });
+    } finally {
+      setExporting(false);
+    }
+  }
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [loading, setLoading] = useState(false);
@@ -667,7 +695,7 @@ const CashbookLedger: React.FC = () => {
       m.set(r.date, arr);
     }
     return Array.from(m, ([d, list]) => {
-      const live = list.filter((r) => !r.voided);
+      const live = list.filter((r) => !r.voided && !r.beforeOpening);
       const thu = live.filter((r) => r.type === "RECEIPT").reduce((s, r) => s + r.amount, 0);
       const chi = live.filter((r) => r.type === "PAYMENT").reduce((s, r) => s + r.amount, 0);
       const last = [...live].reverse().find((r) => r.balance != null);
@@ -713,6 +741,15 @@ const CashbookLedger: React.FC = () => {
             <input type="date" aria-label="Từ ngày" className={`${inputBase} w-0 flex-1 md:w-auto md:flex-none`} value={from} onChange={(e) => e.target.value && setFrom(e.target.value)} />
             <span className="text-slate-400">–</span>
             <input type="date" aria-label="Đến ngày" className={`${inputBase} w-0 flex-1 md:w-auto md:flex-none`} value={to} onChange={(e) => e.target.value && setTo(e.target.value)} />
+            <button
+              type="button"
+              onClick={exportExcel}
+              disabled={exporting}
+              title="Excel tổng hợp phiếu thu chi của tất cả tài khoản trong khoảng ngày này"
+              className="ml-1 shrink-0 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              {exporting ? "Đang xuất…" : "Xuất Excel"}
+            </button>
           </div>
         </div>
       </div>
@@ -940,6 +977,15 @@ const CashbookLedger: React.FC = () => {
               <div className="border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-500">Đang lọc nên ẩn cột số dư. Bỏ lọc để xem số dư sau từng phiếu.</div>
             )}
 
+            {/* ✅ phiếu trước ngày mở sổ: vẫn hiện để tra lịch sử, không tính vào số dư */}
+            {!!ledger?.beforeOpening?.count && (
+              <div className="border-b border-amber-100 bg-amber-50 px-4 py-2 text-xs text-amber-800">
+                Có {ledger.beforeOpening.count} phiếu trước ngày mở sổ
+                {ledger.account?.openingDate ? ` (${viDate(ledger.account.openingDate)})` : ""} — thu {money(ledger.beforeOpening.thu)} / chi{" "}
+                {money(ledger.beforeOpening.chi)}. Chỉ để xem lịch sử, <b>không tính</b> vào số dư và tổng thu chi.
+              </div>
+            )}
+
             {days.length === 0 && (
               <div className="px-4 py-14 text-center">
                 <p className="text-sm text-slate-500">{loading ? "Đang tải sổ…" : "Chưa có phiếu nào trong kỳ này."}</p>
@@ -976,11 +1022,11 @@ const CashbookLedger: React.FC = () => {
                     const thu = r.type === "RECEIPT";
                     const who = r.partner?.name || r.personName;
                     const title = r.subject ? `${r.subject}: ${r.note || ""}` : r.note || (r.category === "INVOICE" ? (thu ? "Thu tiền hoá đơn" : "Trả tiền hoá đơn") : "");
-                    const muted = r.voided ? "text-slate-400 line-through" : "";
+                    const muted = r.voided ? "text-slate-400 line-through" : r.beforeOpening ? "text-slate-500" : "";
                     return (
                       <div
                         key={r.id}
-                        className={`group grid ${ledgerCols} items-start gap-x-3 gap-y-1 border-b border-slate-100 px-4 py-3 last:border-b-0 ${r.voided ? "bg-slate-50/70" : "hover:bg-slate-50/60"}`}
+                        className={`group grid ${ledgerCols} items-start gap-x-3 gap-y-1 border-b border-slate-100 px-4 py-3 last:border-b-0 ${r.voided || r.beforeOpening ? "bg-slate-50/70" : "hover:bg-slate-50/60"}`}
                       >
                         <span
                           className={`mt-0.5 flex h-7 w-7 items-center justify-center rounded-full ${
@@ -1005,6 +1051,11 @@ const CashbookLedger: React.FC = () => {
                               </Link>
                             ))}
                             {r.refNo && <span>Tham chiếu {r.refNo}</span>}
+                            {r.beforeOpening && (
+                              <span className="rounded bg-amber-100 px-1.5 text-amber-800" title="Phiếu trước ngày mở sổ của tài khoản này — chỉ để xem, không tính vào số dư">
+                                Trước mở sổ · không tính số dư
+                              </span>
+                            )}
                             {r.createdBy && <span>Lập bởi {r.createdBy}</span>}
                           </div>
                           {r.voided && (
