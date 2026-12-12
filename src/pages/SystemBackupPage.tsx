@@ -4,6 +4,7 @@
 //  - Gửi ngay mail báo cáo dự phòng (Excel tồn kho, công nợ, hoá đơn 30 ngày)
 //  - Danh sách bản sao lưu (30 ngày / 12 tháng / mỗi năm), tải về (cần mật khẩu cấp 2)
 //  - Thao tác cần để ý 7 ngày gần nhất (xoá, mở lại hoá đơn, huỷ phiếu, chỉnh tồn...)
+//  - Mức dùng Vercel 30 ngày so với hạn mức gói miễn phí (biết lúc nào cần nâng lên Pro)
 //  - Lối tắt sang Neon / Render / GitHub / Vercel khi cần xử lý sự cố
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../api/client";
@@ -66,6 +67,116 @@ const Card: React.FC<{ title: string; right?: React.ReactNode; children: React.R
     {children}
   </section>
 );
+
+// ================================================================ Mức dùng Vercel (gói miễn phí)
+type VercelItem = { key: string; label: string; used: number; limit: number | null; unit: string; pct: number | null };
+type VercelUsage = {
+  configured: boolean;
+  plan: "hobby" | "pro";
+  period: { from: string; to: string } | null;
+  items: VercelItem[];
+  totalCost: number;
+  maxPct: number | null;
+  level: "ok" | "warn" | "danger" | "unknown";
+  fetchedAt: string | null;
+  cached?: boolean;
+};
+const fmtNum = (n: number, unit: string) =>
+  unit === "lượt" ? Math.round(n).toLocaleString("vi-VN") : n.toLocaleString("vi-VN", { maximumFractionDigits: n < 10 ? 2 : 1 });
+
+const VercelUsageCard: React.FC = () => {
+  const [d, setD] = useState<VercelUsage | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const load = useCallback(async (refresh = false) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await api.get("/system/vercel-usage", { params: refresh ? { refresh: 1 } : undefined });
+      setD(r.data?.data ?? null);
+    } catch (e) {
+      setErr(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const items = (d?.items || []).filter((i) => showAll || i.used > 0);
+  const banner =
+    d?.level === "danger"
+      ? { cls: "bg-rose-50 text-rose-800", text: `Sắp chạm trần gói miễn phí (${d.maxPct}%). Nên nâng lên Vercel Pro (~20 USD/tháng) ngay, vượt là web bị tạm ngưng khoảng 30 ngày.` }
+      : d?.level === "warn"
+        ? { cls: "bg-amber-50 text-amber-900", text: `Đã dùng ${d.maxPct}% ở mục cao nhất. Chuẩn bị thẻ để nâng lên Pro nếu còn tăng.` }
+        : d?.level === "ok"
+          ? { cls: "bg-emerald-50 text-emerald-800", text: `Còn thoải mái: mục cao nhất mới dùng ${d.maxPct}%. Chưa cần nạp tiền.` }
+          : null;
+
+  return (
+    <Card
+      title={d?.plan === "pro" ? "Vercel (gói Pro)" : "Vercel (gói miễn phí)"}
+      right={
+        <button
+          type="button"
+          onClick={() => void load(true)}
+          disabled={busy}
+          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+        >
+          {busy ? "Đang lấy…" : "Lấy số mới"}
+        </button>
+      }
+    >
+      {err ? (
+        <div className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>
+      ) : !d ? (
+        <div className="py-6 text-center text-sm text-slate-400">{busy ? "Đang lấy số liệu…" : "—"}</div>
+      ) : !d.configured ? (
+        <div className="text-sm text-slate-600">
+          Chưa nối Vercel. Tạo token ở Vercel (Account Settings → Tokens), rồi đặt biến <code>VERCEL_API_TOKEN</code> và <code>VERCEL_TEAM_SLUG</code> trên Render.
+        </div>
+      ) : (
+        <>
+          {banner && <div className={`mb-3 rounded-xl px-3 py-2 text-sm font-medium ${banner.cls}`}>{banner.text}</div>}
+          <div className="space-y-3">
+            {items.map((i) => {
+              const p = Math.min(100, i.pct ?? 0);
+              const bar = p >= 90 ? "bg-rose-500" : p >= 70 ? "bg-amber-500" : "bg-emerald-500";
+              return (
+                <div key={i.key}>
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+                    <span className="font-medium text-slate-800">{i.label}</span>
+                    <span className="text-slate-600">
+                      {fmtNum(i.used, i.unit)}
+                      {i.limit != null ? ` / ${fmtNum(i.limit, i.unit)}` : ""} {i.unit}
+                      {i.pct != null ? <b className="ml-2 text-slate-800">{i.pct}%</b> : null}
+                    </span>
+                  </div>
+                  {i.limit != null && (
+                    <div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-100">
+                      <div className={`h-full rounded-full ${bar}`} style={{ width: `${Math.max(p, 1)}%` }} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>
+              30 ngày gần nhất ({d.period ? `${fmtTime(d.period.from).slice(-10)} – ${fmtTime(d.period.to).slice(-10)}` : "—"}) · cập nhật {fmtTime(d.fetchedAt)}
+              {d.cached ? " (lưu tạm 1 tiếng)" : ""}
+            </span>
+            <button type="button" className="underline" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "Ẩn mục chưa dùng" : "Hiện cả mục chưa dùng"}
+            </button>
+          </div>
+        </>
+      )}
+    </Card>
+  );
+};
 
 const SystemBackupPage: React.FC = () => {
   const [status, setStatus] = useState<Status | null>(null);
@@ -230,6 +341,8 @@ const SystemBackupPage: React.FC = () => {
           </div>
         )}
       </Card>
+
+      <VercelUsageCard />
 
       <Card
         title="Bản sao lưu"
